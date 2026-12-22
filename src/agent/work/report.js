@@ -1,5 +1,5 @@
 import * as world from '../library/world.js';
-import { shortArgs, boxText } from './view.js';
+import { shortArgs, boxText, stepsLine } from './view.js';
 
 // Reports rendered from observed facts only (REQ-PRI-3, REQ-RES-12): the
 // inventory and position now, and the progress the runner measured.
@@ -142,17 +142,30 @@ export const isInventoryFull = reason => String(reason ?? '').startsWith(INVENTO
 const KEPT_ASK = 'Tell the owner your bag is full of things you keep or need for this task; do not discard kept items unless he names them.';
 const NO_DISCARD = 'Do not discard kept items unless the owner names them.';
 
+// The head of an obtain step's reason when no block of its type is in reach
+// (steps/obtain.js), and that block's name: the one the resolver collects, not the item asked for.
+export const NONE_REACHABLE = 'none reachable';
+export const isNoneReachable = reason => String(reason ?? '').startsWith(NONE_REACHABLE);
+const blockSought = reason => String(reason).match(/: no (\S+) within /)?.[1];
+
 // Sent to the model as one system message (the blocked step's one model call).
+// PT-11: the first time a step finds nothing in reach, the advice is the
+// wider search and the resume, not the owner (`blocks_by_step` is raised after this report).
 export function blockedReport(record, step, bot) {
     const where = step ? `step ${step.n}/${record.plan.length} (${step.skill} ${shortArgs(step)})` : 'its current step';
     const ask = String(record.reason ?? '').startsWith(INVENTORY_KEPT) ? `${KEPT_ASK} ` : isInventoryFull(record.reason) ? `${NO_DISCARD} ` : '';
+    const sought = isNoneReachable(record.reason) && !record.blocks_by_step?.[record.cursor + 1] ? blockSought(record.reason) : null;
+    if (sought)
+        return `Task "${record.objective}" is blocked at ${where}: ${record.reason}. ${inventoryFacts(record, bot)} ` +
+            `Look farther yourself: !searchForBlock("${sought}", 256), then !taskResume. If that finds none, tell the owner briefly.` + goalStopped(record);
     return `Task "${record.objective}" is blocked at ${where}: ${record.reason}. ${ask}${inventoryFacts(record, bot)} ` +
         'Tell the owner briefly, then use !taskRevise(from_step, "<steps>") with a changed plan, !taskResume to retry, or !taskCancel.' + goalStopped(record);
 }
 
-// REQ-CHAT-1: the owner's one short line for a task he asked for.
+// REQ-CHAT-1: the owner's one short line for a task he asked for, with what
+// the steps did (PT-19: the model's title may name another count).
 export function doneLine(record) {
-    return `Task done: "${record.objective}".`;
+    return `Task done: "${record.objective}" (${stepsLine(record.plan)}).`;
 }
 
 // REQ-CHAT-2: a step blocked a second time in one task (one code line,

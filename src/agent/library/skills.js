@@ -608,6 +608,8 @@ function protectedCount(bot, blocktypes, start, tried) {
     return { grantable, kept, radius };
 }
 
+const SPARE_TRIES = 3;
+
 async function collectBlocksOf(bot, blockType, num, { exclude = null, cells = null } = {}) {
     if (num < 1) {
         log(bot, `Invalid number of blocks to collect: ${num}.`);
@@ -657,7 +659,10 @@ async function collectBlocksOf(bot, blockType, num, { exclude = null, cells = nu
     const queue = cells ? [...cells] : null;
     const protector = cells ? protectorFor(bot) : null;
 
-    for (let i=0; i<num; i++) {
+    // Fork carry (PT-21): a block that fails does not use up the count: it
+    // tries on until `num` are collected, at most SPARE_TRIES more than `num`
+    // tries. A frozen list is gone through once.
+    for (let i=0; cells ? i<num : collected<num && i<num+SPARE_TRIES; i++) {
         if (bot.interrupt_code) break;
         const inventory = world.getInventoryCounts(bot);
         if ((inventory[blockType] || 0) - (initialInventory[blockType] || 0) >= num) break;
@@ -1304,7 +1309,7 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
         log(bot, `You cannot give items to yourself.`);
         return false;
     }
-    let player = bot.players[username].entity
+    let player = bot.players[username]?.entity // fork carry (PT-27 B-6): an unknown name throws no raw error
     if (!player) {
         log(bot, `Could not find ${username}.`);
         return false;
@@ -1632,7 +1637,7 @@ export async function goToPlayer(bot, username, distance=3) {
 
     bot.modes.pause('self_defense');
     bot.modes.pause('cowardice');
-    let player = bot.players[username].entity
+    let player = bot.players[username]?.entity // fork carry (PT-27 B-6), as in giveToPlayer
     if (!player) {
         log(bot, `Could not find ${username}.`);
         return false;

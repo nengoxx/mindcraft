@@ -375,7 +375,8 @@ async function execute(mode, agent, func, timeout=-1) {
         let role = convoManager.inConversation() ? agent.last_sender : 'system';
         let logs = agent.bot.modes.flushBehaviorLog();
         agent.handleMessage(role, `(AUTO MESSAGE)Your previous action '${interrupted_action}' was interrupted by ${mode.name}.
-        Your behavior log: ${logs}\nRespond accordingly.`);
+        Your behavior log: ${logs}\nRespond accordingly.`)
+            .catch(error => console.error('Error handling the interruption message:', error)); // fork carry (PT-27 A-17): never ends the process
     }
     agent.work?.onModeEnd(mode.name, code_return); // fork carry (REQ-OWN-8): tidy the scaffold the mode placed
 }

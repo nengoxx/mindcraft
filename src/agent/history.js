@@ -57,7 +57,8 @@ export class History {
         console.log("Storing memories...");
         let memory = await this.agent.prompter.promptMemSaving(turns, signal);
 
-        if (typeof memory !== 'string' || !memory.trim() ||
+        // Fork carry (PT-8): a native tool call arrives as text (gpt.js); it is no summary.
+        if (typeof memory !== 'string' || !memory.trim() || memory.startsWith('<tool_call>') ||
             ['My brain disconnected, try again.', 'Vision is only supported by certain models.'].includes(memory.trim()))
             throw new Error('Invalid memory summary');
 

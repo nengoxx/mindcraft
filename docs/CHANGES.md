@@ -19,12 +19,14 @@ are deliberately absent from tracked source.
 | Runtime migration | Optional `MINDCRAFT_RUNTIME_DIR` helper moves bot outputs, and since I1 S0-lite the shared `diagnostics/requests.jsonl` (`runtimePath`; unset, the operator's default `runtime/`). History/coder/prompter/vision and the `openai_tools` provider use it; source templates remain at root. No-env storage behavior and root `settings.js` stay upstream. Native `SETTINGS_JSON`/`PROFILES` supply ignored local config. |
 | `operator/` | Shared config/control/explicit verified ViaProxy update; adapted existing Windows foreground helpers and Linux foreground ownership/cleanup. No boot service or silent updates. |
 
-`process/agent_process.js` remains upstream; `self_prompter.js` is carried since
+`process/agent_process.js` is carried since the pre-test fixes (the retry and the
+one restart intent, last entry below); `self_prompter.js` is carried since
 I1 S2b (the outage pause, below) and `modes.js` since I1 S2c (the tidy carry,
 below; grown in I1 S2d by the `sleeping` mode and in the combat slice by the
 `self_defense` branch).
 Native retry: exit code >1 ends parent; otherwise a nonzero/non-SIGINT exit after
-at least 10 seconds reloads memory and retries; early crashes stay down. Full manual
+at least 10 seconds reloads memory and retries; an earlier one is tried again with a
+growing delay (that entry). Full manual
 Start defaults to memory disabled. This is distinct from an autostart service.
 
 The lockfile pins official Mineflayer archive
@@ -641,7 +643,7 @@ readers, the ranking, `equipWeapon`, the block chooser, the armour
 controller, the plugin `install`). In our own files: the cap, gear spares,
 the component signature per operation, `due` and the `!itemList` lines
 (`work/inventory.js`; `busy` moved to `gear.js`); the four
-`work.inventory` keys (`work/config.js`); `done_at` and the done task's goods
+`work.inventory` keys (`work/config.js`); the done task's goods
 (`work/index.js`); `ownHarvester` (`work/resolve.js`); `gear.canHarvest`
 (`work/dig.js`); the `!itemList` description (`work/commands.js`). Upstream
 carries:
@@ -1038,3 +1040,77 @@ Six upstream carries:
   `work-protect.test.mjs` "I1-14 fix wave 2: under lockBot placeBlock
   refuses to replace short grass, snow or a fern …". Retire with the task
   layer.
+
+I1 pre-test fixes (audit `docs/audits/pretest_audit.md`, PT-n; DECISIONS
+2026-12-22 "The pre-test audit's fixes"). In our own files (`src/agent/work/`,
+`models/openai_tools.js`, `operator/`): the goods record and the planner's
+floors (PT-1), the resume after "none reachable" (PT-6), the wider-search advice
+(PT-11), the called-away pause and its line,
+also for a follow (PT-18), the steps named in the start and done
+lines (PT-19), `outcome.failed` (PT-7), the fuller `requests.jsonl` line and the
+times in the component logs (PT-13), `live.mjs start` (PT-12). Upstream carries:
+- `utils/text.js` `strictFormat` (new carry): works on copies and a fresh filler
+  turn, never on the caller's turns. Why: merging in place repeated a turn at
+  every further pass over the same turns (an outage retry, the shorter-context
+  retry) (PT-4). Reapply check: `work-s0.test.mjs` "PT-4 …". Retire when
+  upstream's stops mutating its input.
+- `models/gpt.js` (grown carry): on the `url` path the turns are formatted once,
+  with no `***` appended, and `stop` is sent only when the caller or the
+  profile's params name one, so the model-name test ("o1", "o3", "5") is gone; the
+  Responses path keeps its marker. Why: `***` in code or markdown cut replies, and
+  a model's name decided whether it did (PT-4, PT-5). A reply with no text but
+  native `tool_calls` comes back as `<tool_call>…</tool_call>` text (PT-8).
+  Reapply check: `work-s0.test.mjs` "PT-4 …", "PT-5 …", "PT-8 …". Retire when
+  upstream drops the marker, and the last part when the I2 tool path lands.
+- `models/_model_map.js` (new carry): the local→ollama fold applies only to
+  `api: "local"`, or with no `api` named. Why: a served model whose name holds
+  "local" was sent to ollama (PT-5). Reapply check: `work-s0.test.mjs` "PT-5 …".
+  Retire when upstream drops the fold.
+- `models/prompter.js` (grown carry): after an outage wait the retry sends the
+  history as it is then (PT-4); a decision whose `outcome.failed` is set returns
+  no reply and tells the owner once per cause (PT-7). Reapply check:
+  `work-outage.test.mjs` "PT-4 …", "PT-7 …". Retire with the outage carry.
+- `agent/history.js` (grown carry): `<tool_call>` text is no memory summary.
+  Reapply check: `work-s0.test.mjs` "PT-8 …". Retire with the `gpt.js` part.
+- `agent/commands/index.js` (grown carry): `matchCommand` passes over a command
+  named without its arguments only for a later one with its arguments, or
+  `!stop`, and lets nothing but `!stop` replace a malformed call (PT-9);
+  `commandSlip` gives the hint for a call that cannot run; a wrapped command
+  without arguments stays a mention (PT-8). Reapply check:
+  `action-reporting.test.mjs` "PT-9: …", "D1: …", "PT-8: …". Retire when the I2 tools
+  replace the text commands.
+- `agent/agent.js` (grown carry): `handleMessage` hands a slip back whole with
+  its hint, unseen by the owner, and ends the turn with one alert after three
+  replies in a row that ran no command (PT-8); the death message has a catch
+  (PT-27 A-17), and the death place its dimension (PT-10). Reapply check:
+  `action-reporting.test.mjs` "PT-8: …", `work-record.test.mjs` "A-17, PT-10:
+  …". Retire as above; the catch when upstream awaits its turns.
+- `agent/modes.js` (grown carry): a catch on the un-awaited AUTO MESSAGE turn.
+  Reapply check: `work-travel.test.mjs` "A-17: …". Retire as above.
+- `agent/memory_bank.js` (new carry), with `!rememberHere`,
+  `!goToRememberedPlace` (`commands/actions.js`) and `!stats`
+  (`commands/queries.js`): SPEC §10.7 REQ-FIND-17 (PT-10). Why: the places were
+  lost at every restart. `getJson` and `loadJson`, which nothing called, are
+  gone. Reapply check: `session.test.mjs` "PT-10: …", `work-travel.test.mjs`
+  "PT-10: …". Retire when upstream persists its places with the dimension.
+- `commands/queries.js` `!searchWiki` (new carry): at most 4,000 characters and a
+  note when cut (PT-20). Why: a whole page stayed in every later prompt. Reapply
+  check: `action-reporting.test.mjs` "PT-20: …". Retire when upstream bounds it.
+- `agent/library/skills.js` (grown carry): `collectBlocksOf` goes on until `num`
+  blocks are collected, at most three tries more (PT-21); `goToPlayer` and
+  `giveToPlayer` answer an unknown name instead of throwing (PT-27 B-6). Reapply
+  check: `work-collect.test.mjs` "PT-21: …", "B-6: …". Retire when upstream does.
+- `agent/connection_handler.js` (new carry): the raw disconnect reason goes to the
+  console, since the short message can name another cause (PT-27 C-9). Reapply
+  check: `session.test.mjs` "C-9: …". Retire when upstream logs it.
+- `process/agent_process.js` (new carry): an exit within 10 s is retried with a
+  delay (10 s doubling to 60 s, 10 in a row), and every start, stop and forced
+  restart takes a new intent that a waiting retry or restart checks. Why: one
+  failed login left her offline, and a Stop after a forced restart started her
+  again (PT-12). Reapply check: `session.test.mjs` "PT-12: …". Retire when
+  upstream retries and its stop is final.
+- `mindcraft/mindserver.js` (new carry): `set-agent-settings`, `restart-agent`
+  and `start-agent` share `restartAgent` (ask a connected agent, start one that
+  is not running, never SIGINT a live one). Why: a restart of a dead agent went
+  nowhere, and Start on a live one was a clean stop (PT-12). Reapply check:
+  `session.test.mjs` "PT-12: set, restart and start …". Retire as above.

@@ -525,6 +525,26 @@ test("agent.js startEvents builds the task layer with the process's init_message
     }
 });
 
+test('A-17, PT-10: her death saves the place with its dimension; a failed death message is logged', async t => {
+    const agent = F.makeAgent({ name: 'deathbot' });
+    agents.push(agent);
+    agent.npc = { init() {} };
+    const saved = [];
+    agent.memory_bank = { rememberPlace: (...args) => saved.push(args) };
+    agent.handleMessage = async () => { throw new Error('model down'); };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+        F.modules.Agent.prototype.startEvents.call(agent, null);
+    } finally {
+        t.mock.timers.reset();
+    }
+    const errors = t.mock.method(console, 'error', () => {});
+    agent.bot.emit('messagestr', 'deathbot fell', null, { translate: 'death.attack.fall' });
+    await F.until(() => errors.mock.calls.some(call => call.arguments[0] === 'Error handling the death message:'));
+    assert.deepEqual(saved, [['last_death_position', 0, 64, 0, 'overworld']]);
+    agent.work.dispose();
+});
+
 // --- fix wave 1 ------------------------------------------------------------
 
 test('owner !stop cancels any non-terminal task, written before the action shutdown is awaited (F8)', async () => {

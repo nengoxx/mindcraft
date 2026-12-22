@@ -1317,7 +1317,7 @@ test('the cap "stack": every stackable at most one stack, "all" and unlisted inc
 
 test('config: gear, cap, surplus_slots and done_keep_min are checked; a bad value turns removal off; the public defaults', () => {
     const base = policyOf();
-    assert.deepEqual([base.gear, base.cap, base.surplus_slots, base.done_keep_min], ['all', 'all', null, 30]);
+    assert.deepEqual([base.gear, base.cap, base.surplus_slots, base.done_keep_min], ['all', 'all', null, 60]);
     assert.deepEqual(C.WORK_DEFAULTS.inventory.gear, 'all');
     const set = policyOf({ inventory: { gear: 'best', cap: 'stack', surplus_slots: 2, done_keep_min: 0 } });
     assert.deepEqual([set.error, set.gear, set.cap, set.surplus_slots, set.done_keep_min], [null, 'best', 'stack', 2, 0]);
@@ -1459,40 +1459,166 @@ test('the Upkeep signature adds the held slot and each slot\'s component signatu
     assert.notEqual(items.signature(), second, 'the held slot');
 });
 
-test('a finished task\'s goods stay protected for done_keep_min from done_at, stamped once in finishDone, or until the next task', () => {
+// A work layer on a clock with a hand-made record of done obtain steps.
+function goodsWork() {
     const c = F.clock();
-    const bot = F.makeBot();
-    const agent = F.makeAgent({ bot, name: `items${n++}` });
+    const agent = F.makeAgent({ bot: F.makeBot(), name: `items${n++}` });
     F.clearRecord(agent);
     agents.push(agent);
     const work = F.startWork(agent, { now: c.now });
-    const record = F.modules.record.newRecord({ objective: 'logs', request_text: 'logs', requested_by: F.OWNER, anchor: null, now: c.now(),
-        steps: [{ skill: 'obtain', args: { item: 'oak_log', count: 128 } }, { skill: 'obtain', args: { item: 'stick', count: 4 } }, { skill: 'go_to', args: { target: 'owner' } }] });
-    record.cursor = record.plan.length;
-    work.adopt(record);
+    const task = (objective = 'logs') => {
+        const started = work.startTask(objective, 'go_to target=0,64,0');
+        assert.ok(started.ok, started.message);
+        work.releaseResume();
+        return work.record;
+    };
+    return { c, agent, work, task, kept: () => Object.fromEntries(work.keptGoods()) };
+}
+
+test('PT-1: a task\'s goods stay while it lives, then an hour from its end, however it ends and whatever comes after', () => {
+    for (const end of ['finishDone', 'fail', 'cancel', 'superseded']) {
+        const { c, agent, work, task, kept } = goodsWork();
+        const record = task();
+        work.goodsObtained('oak_log', 64);
+        work.goodsObtained('oak_log', 32);
+        work.goodsObtained('oak_log', 128);
+        assert.deepEqual(record.goods, [{ item: 'oak_log', count: 128, at: null }], 'held totals, never added up');
+        c.advance(3 * 3600);
+        assert.deepEqual(kept(), { oak_log: 128 }, 'alive: at any age');
+        work.pause('command');
+        assert.deepEqual([kept(), record.goods[0].at], [{ oak_log: 128 }, null], 'paused too');
+        const ended = c.now();
+        if (end === 'finishDone') record.status = 'active';   // a paused task is not done
+        if (end === 'superseded') task('something else');
+        else work[end]('why');
+        assert.equal(work.record.goods[0].at, ended, end);
+        work.write();
+        assert.deepEqual(F.readRecord(agent).goods, [{ item: 'oak_log', count: 128, at: ended }]);
+        c.advance(30 * 60);
+        if (end === 'superseded') work.pause('command');
+        task('the next one');
+        assert.equal(work.record.goods[0].at, ended, 'the next task keeps the stamp');
+        work.goodsObtained('stick', 4);
+        const next = c.now();
+        work.finishDone();
+        c.advance(29 * 60);
+        assert.deepEqual(kept(), { oak_log: 128, stick: 4 }, end);
+        c.advance(60);
+        assert.deepEqual(kept(), { stick: 4 }, 'the hour is over');
+        assert.equal(work.record.goods.find(g => g.item === 'stick').at, next);
+        task('and another');
+        assert.deepEqual(work.record.goods.map(g => g.item), ['stick'], 'what is over goes');
+        // Obtained again in a new task: alive again.
+        work.goodsObtained('stick', 2);
+        assert.deepEqual(work.record.goods, [{ item: 'stick', count: 4, at: null }]);
+    }
+});
+
+test('PT-1: a hand-over lowers the goods, also after the task ended; done_keep_min 0 keeps none; an old record reads as empty', () => {
+    const { agent, work, task, kept } = goodsWork();
+    task();
+    work.goodsObtained('oak_log', 100);
+    work.goodsGiven('oak_log', 30);
+    assert.equal(F.readRecord(agent).goods[0].count, 70, 'written at once');
     work.finishDone();
-    assert.equal(record.done_at, c.now());
-    assert.deepEqual([...work.neededItems()].sort(), ['oak_log', 'stick']);
-    const stamped = record.done_at;
-    c.advance(29 * 60);
-    work.write();
-    assert.equal(F.readRecord(agent).done_at, stamped, 'later saves move updated_at, never done_at');
-    assert.notEqual(F.readRecord(agent).updated_at, stamped);
-    assert.deepEqual([...work.neededItems()].sort(), ['oak_log', 'stick'], 'within 30 minutes');
-    c.advance(61);
-    assert.deepEqual([...work.neededItems()], [], 'past 30 minutes');
-    c.t = stamped + 60000;
+    work.goodsGiven('oak_log', 60);
+    work.goodsGiven('stick', 5);
+    assert.deepEqual(kept(), { oak_log: 10 });
     work.config.inventory.done_keep_min = 0;
-    assert.deepEqual([...work.neededItems()], [], 'done_keep_min 0: none');
-    work.config.inventory.done_keep_min = 30;
-    delete record.done_at;
-    assert.deepEqual([...work.neededItems()], [], 'a done record saved before the build protects nothing');
-    // Over the cap: the logs stay while protected.
-    record.done_at = c.now();
-    for (const [slot, s] of stacks('oak_log', 64, 64).entries()) bot.inventory.slots[9 + slot] = s;
-    const cap = policyOf({ inventory: { cap: 'stack' } });
-    assert.deepEqual(ops(I.planRemoval(bot, cap, { needed: work.neededItems() })), []);
-    assert.equal(I.planRemoval(bot, cap).length, 1);
+    assert.deepEqual(kept(), {});
+    work.config.inventory.done_keep_min = 60;
+    work.goodsGiven('oak_log', 10);
+    assert.deepEqual(work.record.goods, []);
+    delete work.record.goods;
+    assert.deepEqual(kept(), {});
+    work.goodsGiven('oak_log', 1);
+    assert.ok(task('next').goods);
+});
+
+// What a cleanup would leave of `item` now: the plan both cleanups run (keptGoods and neededItems together).
+const leaves = (agent, item) => agent.bot.count(item) - agent.work.items.plan().filter(o => !o.merge && o.name === item).reduce((sum, o) => sum + o.count, 0);
+
+test('D4: an unfinished obtain step leaves its goods too, at most its count, and after the hour nothing is needed', () => {
+    for (const [end, held, kept] of [['cancel', 120, 120], ['fail', 120, 120], ['superseded', 120, 120], ['cancel', 180, 128]]) {
+        const { c, agent, work } = goodsWork();
+        work.config.inventory.cap = 'stack';
+        agent.bot.give('oak_log', held);
+        const start = steps => { const r = work.startTask('x', steps); assert.ok(r.ok, r.message); work.releaseResume(); };
+        start(`obtain item=oak_log count=128; give player=${F.OWNER} item=oak_log count=128`);
+        assert.equal(leaves(agent, 'oak_log'), held, 'needed while it lives');
+        work.pause('command');
+        if (end !== 'superseded') work[end]('why');
+        if (end !== 'superseded') assert.equal(leaves(agent, 'oak_log'), kept, `${end}: right after`);
+        start('go_to target=0,64,0');
+        assert.deepEqual(work.record.goods, [{ item: 'oak_log', count: kept, at: c.now() }], end);
+        assert.equal(leaves(agent, 'oak_log'), kept, `${end}: through the next task`);
+        work.cancel('stop');
+        c.advance(61 * 60);
+        assert.equal(leaves(agent, 'oak_log'), 64, `${end}: the hour is over`);
+    }
+});
+
+test('D4, Sol: a task that ended needs nothing, whatever steps it left; the hour alone decides', () => {
+    const { c, agent, work } = goodsWork();
+    work.config.inventory.cap = 'stack';
+    agent.bot.give('oak_log', 128);
+    assert.ok(work.startTask('x', `give player=${F.OWNER} item=oak_log count=128`).ok);
+    work.releaseResume();
+    work.goodsObtained('oak_log', 128);
+    work.pause('command');
+    work.cancel('command');
+    assert.deepEqual([...work.neededItems()], []);
+    assert.equal(leaves(agent, 'oak_log'), 128);
+    c.advance(61 * 60);
+    assert.equal(leaves(agent, 'oak_log'), 64);
+    // Nothing held of an unfinished step: no entry.
+    assert.ok(work.startTask('y', 'obtain item=stick count=4').ok);
+    work.cancel('command');
+    assert.deepEqual(work.record.goods, []);
+});
+
+test('PT-1: planRemoval keeps at least the floor; a "slot" item or a gear name with one counts as needed; `needed` still wins', () => {
+    const cap = (extra = {}) => policyOf({ inventory: { cap: 'stack', ...extra } });
+    const floors = (item, count) => ({ floors: new Map([[item, count]]) });
+    const left = (bot, options, policy = cap()) => {
+        const gone = I.planRemoval(bot, policy, options).filter(o => !o.merge).reduce((sum, o) => sum + o.count, 0);
+        return Object.values(bot.inventory.slots).reduce((sum, i) => sum + (i?.count ?? 0), 0) - gone;
+    };
+    const logs = gearBag(stacks('oak_log', 64, 64, 64).map((s, i) => [9 + i, s]));
+    assert.equal(left(logs), 64);
+    assert.equal(left(logs, floors('oak_log', 100)), 100, 'above the cap');
+    assert.equal(left(logs, floors('oak_log', 10)), 64, 'below it the cap stays');
+    assert.equal(left(logs, floors('stick', 100)), 64, 'another item');
+    assert.equal(left(logs, { ...floors('oak_log', 100), needed: new Set(['oak_log']) }), 192);
+    const flesh = gearBag(stacks('rotten_flesh', 64, 20).map((s, i) => [9 + i, s]));
+    assert.equal(left(flesh), 0);
+    assert.equal(left(flesh, floors('rotten_flesh', 30)), 30, 'also an item that would all go');
+    const bottles = gearBag(stacks('ominous_bottle', 64, 64).map((s, i) => [9 + i, s]));
+    assert.equal(left(bottles), 64);
+    assert.equal(left(bottles, floors('ominous_bottle', 1)), 128);
+    const axes = () => gearBag([[37, GEAR.axe()], [20, GEAR.herAxe()]]);
+    assert.equal(left(axes(), {}, cap({ gear: 'best' })), 1);
+    assert.equal(left(axes(), floors('diamond_axe', 1), cap({ gear: 'best' })), 2, 'an unlisted spare');
+    assert.equal(left(axes(), floors('diamond_axe', 1), cap({ gear: 'best', items: { diamond_axe: 0 } })), 2, 'a listed one');
+});
+
+test('PT-1: both cleanups pass the floors: the idle pass and its !itemList, and the drop inside a task', async () => {
+    const work = { inventory: { cap: 'stack', surplus_slots: 2 }, min_free_slots: 4 };
+    const agent = setup({ inventory: { oak_log: 192, rotten_flesh: 128 }, free: 0, work, drive: false });
+    agent.work.record = F.modules.record.newRecord({ objective: 'logs', steps: [], anchor: null });
+    agent.work.goodsObtained('oak_log', 192);
+    agent.work.end(agent.work.record, 'done');
+    assert.deepEqual([...new Set(agent.work.items.plan().map(o => o.name))].sort(), ['oak_planks', 'rotten_flesh']);
+    const junkSlots = () => Number(agent.work.items.render().match(/\(now (\d+)\)/)[1]);
+    const withGoods = junkSlots();
+    await agent.work.runner.ensureFreeSlots({ skill: 'clear', progress: {} });
+    assert.equal(agent.bot.count('oak_log'), 192);
+    assert.ok(tosses(agent.bot).length > 0, 'the junk went');
+    const now = junkSlots();
+    agent.work.record.goods = [];
+    assert.equal(junkSlots(), now + 2);
+    assert.ok(withGoods > now);
+    assert.ok(agent.work.items.plan().some(o => o.name === 'oak_log'));
 });
 
 test('!itemList with the gear rules: the rules, per kind the best and why, the spares that go, the effective counts and the surplus count', async () => {

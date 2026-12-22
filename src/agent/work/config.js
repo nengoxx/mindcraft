@@ -33,8 +33,8 @@ export const WORK_DEFAULTS = Object.freeze({
     // not ("all": the list alone); `surplus_slots` an integer lets that many
     // slots of junk, spares and extra stacks wait above min_free_slots and
     // starts a pass at one more (null: only below min_free_slots);
-    // `done_keep_min`: a finished task's obtained goods stay this long, or
-    // until the next task.
+    // `done_keep_min`: a finished task's obtained goods stay this many minutes
+    // from its end, whatever task comes after (PT-1, DECISIONS 2026-12-22).
     inventory: Object.freeze({
         items: Object.freeze({
             rotten_flesh: 0, spider_eye: 0, gravel: 0, leaf_litter: 0, cobbled_deepslate: 0, andesite: 0,
@@ -49,7 +49,7 @@ export const WORK_DEFAULTS = Object.freeze({
         gear: 'all',
         cap: 'all',
         surplus_slots: null,
-        done_keep_min: 30,
+        done_keep_min: 60,
     }),
     // Model outages (REQ-RES-17/18). The prompter reads these itself: it is
     // built before Work (OQ-21).
@@ -150,13 +150,16 @@ export const WORK_DEFAULTS = Object.freeze({
     // restart waits until it is safe (REQ-TRV-2): her health above
     // `safe_health` (of 20) and no hostile within `safe_radius` blocks for
     // `safe_quiet_s` seconds; not safe within `safe_wait_s` seconds, she
-    // stops and tells the owner.
+    // stops and tells the owner. `away_radius`: a walk the owner asks for
+    // during a task that ends farther than this from the work pauses the task
+    // (PT-18, DECISIONS 2026-12-22); 0 turns that off.
     travel: Object.freeze({
         resume_max: 20,
         safe_health: 10,
         safe_radius: 16,
         safe_quiet_s: 5,
         safe_wait_s: 60,
+        away_radius: 32,
     }),
 });
 
@@ -168,7 +171,7 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const SUB_CHECKS = Object.freeze({
     collect: Object.freeze({ placed_radius: positive, question_s: positive }),
-    travel: Object.freeze({ resume_max: count, safe_health: count, safe_radius: positive, safe_quiet_s: count, safe_wait_s: positive }),
+    travel: Object.freeze({ resume_max: count, safe_health: count, safe_radius: positive, safe_quiet_s: count, safe_wait_s: positive, away_radius: count }),
 });
 // Top-level keys checked the same way (fix wave 2).
 const TOP_CHECKS = Object.freeze({ summary_timeout_s: positive });

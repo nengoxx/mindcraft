@@ -29,7 +29,7 @@ const GRAMMAR = {
     clear: clear.keys,
     build: BUILD_KEYS,
 };
-const SKILL_NAMES = Object.keys(GRAMMAR);
+const SKILL_NAMES = Object.keys(STEPS);   // the usable ones, for the unknown-skill error (PT-27 A-13)
 const LATER_SOURCES = { owner: 'I3', mine: 'I3', new: 'I3' };
 const TOKEN = /^[A-Za-z0-9_\-.,:]+$/;
 const INTEGER = /^-?\d+$/;

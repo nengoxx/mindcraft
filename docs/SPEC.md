@@ -228,7 +228,7 @@ Status: **works** = usable as is; **partly** = usable with stated gaps; **missin
 | Combat | `!attack` (:347), `!attackPlayer` (:355), `defendSelf` (skills.js:385), `avoidEnemies` (:1470) | works | — | Modes handle danger; no combat steps in v1. |
 | Modes | agent/modes.js:24-304: `self_preservation`, `unstuck`, `cowardice`, `self_defense` (interrupt all actions; from S2d also the fork's `sleeping`, §7.9); `hunting`, `item_collecting`, `torch_placing`, `elbow_room`, `idle_staring` (idle only); `cheat` (off) | works | Interrupting modes stop any action. Afterwards an AUTO MESSAGE re-prompts the model unless a resume function is set (modes.js:317-329). `unstuck` fires after 20 s within 2 blocks while an action runs (:102-131) and kills the process if `moveAway` takes over 10 s (:126). `hunting` defaults on (:176); the deployed profile turns it off. | Kept as the reflex layer (§7). |
 | Goal | `!goal` (actions.js:400-413), `!endGoal` (:415), self_prompter.js | works | `!goal` cannot be blocked (commands/index.js:18). While the self-prompter is active, resume never runs (agent/action_manager.js:63). | Guarded while a task is active (REQ-RES-9). |
-| Places | `!rememberHere` (actions.js:197), `!goToRememberedPlace` (:207), `!savedPlaces` (queries.js:237), agent/memory_bank.js:1-24, death place (agent.js:490) | partly | In RAM only; never saved (history.js:110-126 omits it); no dimension. | `[I4]` Persisted backing with the same API (REQ-FIND-17). |
+| Places | `!rememberHere`, `!goToRememberedPlace` (commands/actions.js), `!savedPlaces` (queries.js), agent/memory_bank.js, death place (agent.js) | works | Upstream kept them in RAM only. | Persisted with the dimension (REQ-FIND-17). |
 | Memory | agent/history.js: 15 turns, summary of the oldest 5, cut at 500 chars (:44-45); summaries run in the background (:50-59) | partly | Summaries invent facts and truncate (C03). | Conversation only; working state moves to the task record (REQ-REC-10). |
 
 ### 4.2 Mechanisms the design relies on (verified)
@@ -244,7 +244,7 @@ Status: **works** = usable as is; **partly** = usable with stated gaps; **missin
 | `stop()` waits for the action and kills the process after 10 s (action_manager.js:27-49). A nested `runAction` inside a running action deadlocks and triggers that kill. | Adversary probe: kill after 10.0 s. |
 | Owner `!stop` increments `agent.stop_epoch` (actions.js:94) and cancels resume. | Code. |
 | Death cancels resume and stops the action (agent.js:476-479); a death message triggers one model call (:486-497). | Code. |
-| A crashed child that ran > 10 s restarts with `load_mem=true` and `init_message='Agent process restarted.'` (process/agent_process.js:42-50). | Code. |
+| A crashed child that ran > 10 s restarts with `load_mem=true` and `init_message='Agent process restarted.'`; a shorter run is started again after a delay with the arguments it had (process/agent_process.js, REQ-REC-7). | Code. |
 | `sunrise` fires only when `timeOfDay == 0` exactly (agent.js:445-446). Mineflayer's `bot.time.isDay` is `timeOfDay < 13000` (node_modules/mineflayer/lib/plugins/time.js:38). | Code. |
 | Pathfinder `Movements.safeToBreak` honours `blocksCantBreak` and `exclusionAreasBreak` (movements.js:270-291). | Code. |
 | `_model_map.js` auto-loads any `models/*.js` class with a static `prefix` (models/_model_map.js:10-31). | Code. |
@@ -317,7 +317,6 @@ Why (details in RESEARCH.md):
 | `agent/work/verify.js` | Functional verification of the contract a generator emits (§11.7). | I1, I3 |
 | `agent/work/compile.js` | Parts spec to template, with private geometry helpers (REQ-BLD-5). | I3 |
 | `agent/work/designs.js` | Template sources beyond the catalog, the design library and owner templates (§11.8). | I3 |
-| `agent/work/places.js` | The persisted `MemoryBank` backing (REQ-FIND-17). | I4 |
 | `agent/work/locate.js`, `explore.js` | Locator chain, exploration. | I4 |
 | `agent/work/underground.js` | `descend_to` staircase and tunnel. | Surv |
 | `agent/work/smelt.js` | (retired: S6 reuses `skills.smeltItem` through a small carry, REQ-OBT-6.) | — |
@@ -424,6 +423,7 @@ silently recording every pillar as `own`.
 | `pending_question` | `{id, kind, text, options, asked_at}` while code waits for an owner answer (REQ-REC-12); `kind` tells the questions apart: `clear_start` (REQ-CLR-4) and `clear_leftovers` (REQ-CLR-9), which also holds the positions and blocks it covers. I1 (S2c) for the clear step's questions; Surv for the rest. | code |
 | `clean_stop` | Set when the agent process receives SIGINT; cleared by startup classification after it is read (REQ-REC-7). | code |
 | `notify_done` | Optional (S2c-fu; the version is unchanged): whether the owner hears the done line, set at `!taskStart` from the turn's voice and by an owner's `!taskResume` or `!taskRevise`; a record without it is judged at done time (REQ-CHAT-1). | code |
+| `goods[]` | `{item, count, at}`, one per item: what this task's `obtain` steps got, and what is still protected from earlier tasks (REQ-OBT-11); `at` is when the task ended, null while it lives. A record without it reads as empty. | code |
 | `blocks_by_step` | Optional (S2c-fu): blocks per step ordinal, `{ "<cursor + 1>": count }`, for the "blocked again" alert (REQ-CHAT-2). | code |
 | `metrics` | (retired: totals come from `requests.jsonl` and the bot log, REQ-OBS-2.) | — |
 | `notes` | (retired: model-written state is what the record exists to remove, C03.) | — |
@@ -458,7 +458,7 @@ silently recording every pillar as `own`.
 | `paused`/`blocked` | a new task request (`!taskStart` or `!build`) | old task `cancelled(superseded)`; new task `active` |
 | any non-terminal | owner `!stop` (written by the `!stop` wrapper before it awaits the action shutdown; if the write fails it is logged once and upstream `!stop` still runs; REQ-SAFE-11) | `cancelled(stop)` (terminal) |
 | `active` | death | `paused(died)` |
-| `active` | another resumable action replaces the runner | `paused(replaced)` |
+| `active` | another resumable action replaces the runner | `paused(replaced)`; for `!followPlayer` with the line of REQ-TRV-7 |
 | `active` | `!taskPause` | `paused` |
 | `paused`/`blocked` | `!taskResume` or `!taskRevise` | `active` |
 | any non-terminal | `!taskCancel` | `cancelled` (terminal) |
@@ -477,12 +477,12 @@ silently recording every pillar as `own`.
 ### 6.5 Restart rules
 
 - **REQ-REC-7 Crash restart.** [I1] A crash is only this: the process ran more than
-  10 s and exited non-zero without SIGINT (process/agent_process.js:42-50). If the
+  10 s and exited non-zero without SIGINT (process/agent_process.js). If the
   record is `active` and the start is a crash restart, re-observe inventory and
   position, then resume the current step with **zero model calls**.
   - MindServer's "start agent" also starts the process with
     `init_message === 'Agent process restarted.'` (`forceRestart`,
-    process/agent_process.js:65-83), and "stop agent" sends SIGINT (:60-63). So a
+    process/agent_process.js), and "stop agent" sends SIGINT. So a
     UI stop then start would look like a crash restart. To tell them apart, the
     work module handles SIGINT: it writes `clean_stop` into `task.json`
     synchronously, removes its handler and re-raises SIGINT, so the parent still
@@ -493,9 +493,18 @@ silently recording every pillar as `own`.
     exits with code 1, actions.js:113-117) is a crash restart and resumes an active
     task. That is acceptable; PLAN §7 says to finish or cancel tasks before
     deploying.
+  - *A quick exit* (pre-test, PT-12). An exit within 10 s (a failed login, a
+    restart asked for right after a start) is not a crash restart: the same start
+    is tried again after 10 s, doubling to 60 s, at most 10 times in a row; a run
+    of 10 s or more resets the count. The newest intent wins: a stop, a forced
+    restart and a start each cancel a waiting retry and an earlier forced restart
+    that still waits for the child's exit. MindServer's `set-agent-settings`,
+    `restart-agent` and `start-agent` ask a connected agent to restart, start one
+    that is not running, and leave one that is starting alone; none sends SIGINT
+    to a live process (that is a clean stop).
   - *A failed start-up* (Reliability 2, I1-14). A throw inside `Work.init` used
     to reach the spawn handler's catch, which exits 0, so she was never
-    restarted (and a non-zero exit there would fall under the 10 s rule).
+    restarted (and a non-zero exit there would only repeat the failure).
     `Agent.startWork` catches it: the half-built work layer is disposed (its
     hooks and its Protector undone), and every block is protected in its place
     (fix wave 1, `protect.js` `lockBot`: the `safeToBreak` patch, installed if
@@ -510,8 +519,8 @@ silently recording every pillar as `own`.
     restart.
 - **REQ-REC-8 Restart-storm guard.** (retired: the step stall rule, REQ-RES-16,
   catches a crash loop, because its stall time is persisted and keeps counting
-  across restarts; Mindcraft never restarts a process that lived under 10 s,
-  process/agent_process.js:42-50.)
+  across restarts; a process that lived under 10 s is retried with a delay, at
+  most 10 times in a row, REQ-REC-7.)
 - **REQ-REC-9 Fresh start.** [I1] Any start that is not a crash restart (operator
   Start, `load_memory:false`, a start after `clean_stop`). An `active` task loads
   as `paused` and continues only when the owner asks. Stopped work never revives
@@ -651,7 +660,9 @@ silently recording every pillar as `own`.
   action ends, `idle` fires and Mindcraft calls `resumeAction()` one second later
   (agent.js:499-508).
 - **REQ-RES-3** [I1] Each run: reload the record; run the resume check (§7.3);
-  if the bot is more than `work.return_radius` (6) blocks from `work_pos`, go back;
+  if the bot is more than `work.return_radius` (6) blocks from `work_pos`, go back
+  (a `!taskResume` after a "none reachable" block clears `work_pos` first: that
+  spot has just proved empty, so she gathers where she stands, PT-6);
   then re-run the current step idempotently. `obtain` recomputes the shortfall
   from inventory; `build` re-diffs the frozen blueprint at its stored origin;
   `find` (I4) continues from its breadcrumbs.
@@ -857,6 +868,11 @@ telling the owner (ISSUES, cube analysis item 8).
     (timeouts included) or an HTTP status of 500 or higher. The cause shown to
     the owner is only an error code, "timed out", "HTTP <status>" or "connection
     error", never an error message (which can hold the endpoint's address).
+  - Any other failure of a decision request sets `outcome.failed` (pre-test,
+    PT-7): "HTTP <status>" for a refusal, "cut at max_tokens" for a cut reply.
+    `promptConvo` then returns no reply at once (the same request fails the same
+    way) and the owner gets one `alert`, "My model gave no usable answer
+    (<cause>).", once per cause until a call succeeds.
   - The OpenAI client gets an explicit `timeout` and `maxRetries` from
     configuration (`work.model_timeout_s` 600, the SDK's own value, above the
     one observed 551 s request; `work.model_max_retries` 2, the SDK's). Each call
@@ -1438,6 +1454,22 @@ like the other walks (Q3). Built in the slice Reliability 1 (PLAN).
   that clears the goal), clears its own goal at the end, never throws, and
   returns `up` (feet at target.y − 1 or above, no error), `failed` or
   `nothing`, with one `skills.log` line.
+- **REQ-TRV-7 Called away.** [I1] (pre-test, PT-18; DECISIONS 2026-12-22.) A
+  walk command of `WALK_LABELS` other than the search, started in the owner's
+  turn (typed or by the model) while a task is active: when the whole walk has
+  ended, restarts included, uninterrupted, with the same task still active, and
+  she stands more than `work.travel.away_radius` (32) blocks from the work and
+  farther from it than where this walk began, the task is paused at that moment
+  ("called away"), before the idle resume could walk her back, and he gets one
+  `alert`, "I've paused "<objective>"; tell me to continue when you want me back
+  at it.", also in history. The work is a `clear` step's box (its nearest
+  point), a `go_to` step's target, else the step's `work_pos`, else where the
+  walk began; another dimension counts as far. A walk that did not move her, or
+  brought her nearer, pauses nothing, and neither does any walk during a `give`
+  step: she is on her way to him. Otherwise the task goes on by
+  itself, as after any walk. It works with the keeper off (`resume_max` 0) too.
+  A task that `!followPlayer` replaced (`paused(replaced)`, §7.5) says the same
+  line, once (`Work.pauseForOwner`, shared).
 - **REQ-TRV-6 The task's climb to drop.** [I1] Amends REQ-OBT-11:
   `dropItems(…, { walk: 'task', climb: true })` with no facing and no drop
   spot climbs out once (`CLIMBS.task`: may dig, opens no door; bounded by
@@ -1445,8 +1477,8 @@ like the other walks (Q3). Built in the slice Reliability 1 (PLAN).
   interrupted climb returns `interrupted` with `climbed`; a climb that does not
   reach the top returns `unavailable` "no free direction nearby; could not
   climb out". The runner passes `climb` only for steps with `needsFreeSlots
-  === true` (obtain, give; the drop-only clear step never blocks on a full
-  bag, so it never digs out of his box). A climb a fight cut before anything
+  === true` (obtain; the drop-only clear step never blocks on a full bag, so it
+  never digs out of his box, and a give needs no free slot). A climb a fight cut before anything
   was dropped gives its `junk_drops` attempt back (written at once), at most
   `INVENTORY.maxReruns` times per step (`junk_givebacks`, persisted and reset
   with `junk_drops` on `!taskResume`), so a climb that `unstuck` always cuts
@@ -1688,14 +1720,13 @@ like the other walks (Q3). Built in the slice Reliability 1 (PLAN).
     owner once as an `alert`: "My item list has an error (rotten_fleshh); I
     won't drop anything until it's fixed." An error never widens removal.
   - **What may go.** Never an unlisted or `"all"` item, never one needed by
-    any live, paused or blocked task (`work.neededItems()`, which has no status
-    check, so a cancelled or failed task's remaining items stay protected until
-    the next task: the safe direction), never armour or the offhand (outside
+    any live, paused or blocked task (`work.neededItems()`; of an ended task only
+    its goods stay, for the hour below), never armour or the offhand (outside
     the 36 slots used). The selected hotbar slot is a source like any other:
     junk in her hand is junk, and she switches her hand off it before dropping
     it (owner ruling 2026-11-12, S2e trials F4).
   - **One planner, one dropper** (`work/inventory.js`). `planRemoval(bot,
-    policy, { needed, minFree })` returns slot operations `[{ slot, name,
+    policy, { needed, floors, minFree })` returns slot operations `[{ slot, name,
     count }]`, what to remove and never where (the seam a chest destination,
     part B, adds to). Order: every tier-0 stack, whole; then per limited
     item, for a `"slot"` item every slot but its best (highest worth, then the
@@ -1843,8 +1874,9 @@ like the other walks (Q3). Built in the slice Reliability 1 (PLAN).
     back while she stood still). Not proven live: an obstacle within 3 blocks
     (the facing rule excludes it) and the guard against `pickupNearbyItems`
     (offline tests; the `item_collecting` mode is off).
-  - **In a task.** Before a step that needs free slots (`obtain`, `give`, a
-    `build`'s materials; the `clear` step's `drop-only`), if
+  - **In a task.** Before a step that needs free slots (`obtain`, a `build`'s
+    materials; the `clear` step's `drop-only`; not `give`, which frees them: a
+    bag full of protected goods must not block the hand-over, PT-1), if
     `bot.inventory.emptySlotCount()` is below `work.min_free_slots` (4) or an
     item is on the cursor (also on a retry), the
     runner's `ensureFreeSlots` plans with the task's needed items, merges and
@@ -1986,12 +2018,21 @@ like the other walks (Q3). Built in the slice Reliability 1 (PLAN).
       empty when no longer due. A pass drops the whole plan: the third
       surplus slot sends all surplus. The kept tell fires only below
       `min_free_slots`. The runner's drop in a task is unchanged.
-    - *A finished task's goods.* `work.neededItems()` also holds the last done
-      task's `obtain` items (`step.args.item`, not intermediates or tools)
-      until `done_keep_min` minutes (30) after `done_at`, which `finishDone`
-      stamps once (later saves move `updated_at`, never `done_at`; a done
-      record saved before the build protects nothing), or until the next
-      task. Requested gear she keeps unused goes as a spare afterwards.
+    - *A task's goods* (pre-test, PT-1; DECISIONS 2026-12-22 replaces the 30
+      minutes). The record's `goods` holds what her `obtain` steps got (the
+      step's item, not intermediates or tools): a done step sets its item's
+      count to the larger of the held one and its own (counts are held totals,
+      never added up); a `give` step lowers it by what he picked up, whenever
+      that is confirmed, and an entry at 0 goes. A task that ends on an
+      unfinished `obtain` step records what she holds of its item, at most its
+      count, the same way; an ended task needs nothing else (`neededItems()` is
+      empty), so the hour alone decides. The goods are protected while
+      the task lives, also paused or blocked, and for `done_keep_min` minutes
+      (60) after it ends, however it ends; a new task does not end that, it
+      carries the entries over with their time. `Work.keptGoods()` hands them to
+      the planner as `floors` (item → count), in a task and in the idle cleanup:
+      at least that many of the item stay whatever the list or the cap says; an
+      item kept as one slot, or a gear name, is kept whole.
     - *Giving* ("by default, she would just give me the one she has"):
       `skills.giveToPlayer` (the `give` step and `!givePlayer`) tosses exact
       slots; of a gear name her spares first, lowest gear rank first (an
@@ -2207,14 +2248,18 @@ staircase.
 
 ### 10.7 Places memory
 
-- **REQ-FIND-17** [I4] Places memory reuses the existing `MemoryBank`
-  (agent/memory_bank.js:1-24, `rememberPlace`, `recallPlace`, `getJson`,
-  `loadJson`) with a small persisted backing,
-  `$MINDCRAFT_RUNTIME_DIR/bots/<name>/places.json`, written atomically and loaded
-  at work init. Today the bank lives only in RAM (`History.save` omits it,
-  history.js:110-126). Each found target is stored as a named place; every named
-  result carries a dimension field. `!rememberHere`, `!goToRememberedPlace`,
-  `!savedPlaces` and `last_death_position` then survive restarts unchanged.
+- **REQ-FIND-17** [I1, I4] Places memory reuses the existing `MemoryBank`
+  (agent/memory_bank.js) with a small persisted backing.
+  - [I1] (pulled forward, pre-test, PT-10) The bank keeps its places in
+    `$MINDCRAFT_RUNTIME_DIR/bots/<name>/places.json`, loaded when it is built
+    and written atomically at each `rememberPlace`, each `{name, x, y, z,
+    dimension}`, so `!rememberHere`, `!goToRememberedPlace`, `!savedPlaces` and
+    `last_death_position` survive restarts. A name is found without regard to
+    case, a leading the/my/our/your, `_` or `-`. A miss names what is saved; a
+    place in another dimension is said, not walked to; "You are at "<name>"."
+    only when she got there. `!stats` lists the saved names (the newest 20). An
+    unreadable file is renamed aside and logged, never overwritten.
+  - [I4] Each found target is stored as a named place.
 - The current search's waypoints, visited chunks, evidence and breadcrumbs stay in
   step progress (§6.3), not in places memory.
 - Targets are re-observed before travel, extraction or a claimed find. For animals
@@ -3137,7 +3182,8 @@ value   := token | "'" text "'"          token: letters, digits and _ - . , :
 
   - Skills and keys (keys in any order; unknown keys are errors; `[…]` marks an
     optional key):
-    - `obtain item=<item> count=<1-256>`;
+    - `obtain item=<item> count=<1-256>` (`count` is how many she holds in the
+      end, what she already has included; the help says so, PT-19);
     - `go_to target=here|owner|<x>,<y>,<z>` (place names from I4);
     - `give player=<name> item=<item> count=<n>`;
     - `clear box=<x1>,<y1>,<z1>:<x2>,<y2>,<z2>` or `clear markers=<block>
@@ -3155,14 +3201,16 @@ value   := token | "'" text "'"          token: letters, digits and _ - . , :
     constant).
 - **REQ-TRN-15 DSL errors.** [I1] All errors come back together in one system
   result (REQ-PLAN-5), each naming its step: `"!taskStart refused: step 2: unknown
-  skill 'mine' (use obtain, go_to, give, build); step 3: count 300 is above 256"`.
+  skill 'mine' (use obtain, go_to, give, clear); step 3: count 300 is above 256"`.
   The messages:
   - Mindcraft's own, before ours: `Command !taskStart was given N args, but
-    requires 2 args.` This is also what a `"` inside an argument produces, because
-    the argument pattern then fails and the command matches with no arguments
-    (commands/index.js:29-30, :162-163); our command description says so.
+    requires 2 args.` A `"` inside an argument makes the argument pattern fail:
+    the owner's typed command then gets this line too, the model's reply is not
+    run and gets the hint of REQ-CHAT-1 (PT-8); our command description says
+    "the call is then not run".
   - `no steps given`; `more than 8 steps`; `steps text longer than 1000
-    characters`; `step N: unknown skill 'X' (use …)`; `step N: unknown key 'K' for
+    characters`; `step N: unknown skill 'X' (use …)`
+    (the skills that exist); `step N: unknown key 'K' for
     S`; `step N: missing key 'K'`; `step N: key 'K' given twice`; `step N:
     unclosed quote`; `step N: 'V' is not a number`; `step N: count V is outside
     1–256`; `step N: unknown item or block 'X'` (checked against `bot.registry`);
@@ -3487,7 +3535,7 @@ About 13 tools in all.
 | `work.inventory.gear` | `"all"` | `"best"`: of each gear kind only the best stays, the spares may go (REQ-OBT-11, REQ-GEAR-1); `"all"`: gear is kept as before. The private profile sets `"best"`. Gear slice. | owner (2026-11-12 night); gear design r5 |
 | `work.inventory.cap` | `"all"` | `"stack"`: every stackable item keeps at most one stack, listed `"all"` included; `"all"`: the list alone (REQ-OBT-11). The private profile sets `"stack"`. Gear slice. | owner (2026-11-12 night); gear design r5 |
 | `work.inventory.surplus_slots` | null | An integer: when the plan would empty more slots than this (junk, gear spares, extra stacks), a cleanup is due even with free slots to spare; null: only below `min_free_slots` (REQ-OBT-11). The private profile sets 2. Gear slice. | owner (2026-11-12 night, 2026-11-13); gear design r5 |
-| `work.inventory.done_keep_min` | 30 | Minutes after a task finishes that its `obtain` items stay protected, even over the cap (REQ-OBT-11); 0: none. Gear slice. | owner (2026-11-13); gear design r5 |
+| `work.inventory.done_keep_min` | 60 | Minutes after a task ends that the goods it obtained stay protected, even over the cap and through the next tasks (REQ-OBT-11); 0: none. | owner (2026-12-22) |
 | `blocked_actions` (settings) | the deployment's existing blocked list (including any `!setMode` block); from S3 plus `!buildStructure` | Commands removed from the model's docs and from execution (REQ-TRN-13, OQ-20). | W3b |
 | `work.model_timeout_s` | 600 | OpenAI client timeout (REQ-RES-17). S2b. | clear council; main-seat ruling R7 (2026-11-11) |
 | `work.model_max_retries` | 2 | OpenAI client retries of every call except decisions, which pass 0 per request because `promptConvo` retries them, and (Reliability 2 fix wave 2) memory summaries, which the next line retries: one retry owner per call (REQ-RES-17). S2b. | clear council; main-seat ruling R8 (2026-11-11) |
@@ -3518,6 +3566,7 @@ About 13 tools in all.
 | `work.travel.safe_radius` | 16 | … and no hostile within this many blocks (a positive integer). Reliability 1. | owner (2026-11-14, Q2) |
 | `work.travel.safe_quiet_s` | 5 | … for this many seconds (a non-negative integer; "a few seconds"). Reliability 1. | owner (2026-11-14, Q2) |
 | `work.travel.safe_wait_s` | 60 | Not safe within this many seconds (a positive integer; "about a minute"): she stops walking and tells him once. Reliability 1. | owner (2026-11-14, Q2) |
+| `work.travel.away_radius` | 32 | A walk he asks for during a task that ends farther than this many blocks from the work, and farther from it than it began, pauses the task (REQ-TRV-7); a non-negative integer, 0: off. | owner (2026-12-22, the rule); main-seat ruling (the number) |
 
 The four model keys are flat keys of the profile's `work` section, so the
 one-level merge never drops one of them; S2b adds them to the defaults in
@@ -3624,7 +3673,10 @@ Data tables (not tunables): `work/data/natural_blocks.json` (I1),
   (decision / summary / coding / bot_responder / probe, the outage recovery
   probe of REQ-RES-18), prompt, cached and completion
   tokens (when the backend reports them), reasoning characters, duration, task id,
-  and (I2) tool count and tool-parse result.
+  the model asked for and the one that answered, the request's parameters
+  (everything but the messages), the reply's text (pre-test, PT-13), and (I2)
+  tool count and tool-parse result. The operator's component logs carry the time
+  on each line.
 - **REQ-OBS-2** [I1] Runner events (start, end, interruption cause, resume-check
   refusal, deadline, stall, block) go to the existing bot log with the task id.
   Per-task totals (model calls by kind, resumes, wall time) are derived from
@@ -3670,7 +3722,7 @@ agent log, and every dropped line is logged).
 |---|---|---|
 | `reply` | shown | a raw owner command's result and "Command … does not exist."; the model's text in every response of an owner turn (with or without a command); its text in a blocked-report turn; a model reply with no command in any turn; the model's next text before a command while the owner's answer is pending (below); the line of every task command (`!taskStart`, `!taskRevise`, `!taskPause`, `!taskResume`, `!taskCancel`) in the owner's turns and blocked-report turns (classified in `work/commands.js` `report()`, which keeps its falsy return); `!tidy`'s answer in an owner turn (REQ-OWN-10); the summary of a granted collect after his yes (REQ-SAFE-13); "OK, I'll leave them." after his no to the leftover-blocks question (travel slice, not recorded) |
 | `question` | shown | the work layer's owner questions (REQ-REC-12); the mining question of `!collectPlaced` (REQ-SAFE-13) |
-| `alert` | shown | a failed task; the goal loop giving up (self_prompter.js:141); the model outage notice and its recovery notice; a `markers=` clear's box statement, whoever started the task (REQ-CLR-4); a step blocked a second time (REQ-CHAT-2); her death (REQ-CHAT-2); (S2d) the bed left, lost (also broken by someone else) or kept by a full bag, once per obligation, and once per session the night that did not skip (REQ-SLP-8); (S2e) once per session each: the item list's error, the pass-cap hold and "My bag is full of things I keep: …" (REQ-OBT-11); (travel) once per walk, "I stopped walking at x,y,z: interrupted N times on the way." and "I'm stuck near x,y,z and couldn't get out, so I stopped walking." (REQ-TRV-2, 3); (Reliability 2, I1-14) "My task system failed to start, so tasks and digging are off until I restart." when `Work.init` throws (REQ-REC-7) |
+| `alert` | shown | a failed task; the goal loop giving up (self_prompter.js:141); the model outage notice and its recovery notice; a `markers=` clear's box statement, whoever started the task (REQ-CLR-4); a step blocked a second time (REQ-CHAT-2); her death (REQ-CHAT-2); (S2d) the bed left, lost (also broken by someone else) or kept by a full bag, once per obligation, and once per session the night that did not skip (REQ-SLP-8); (S2e) once per session each: the item list's error, the pass-cap hold and "My bag is full of things I keep: …" (REQ-OBT-11); (travel) once per walk, "I stopped walking at x,y,z: interrupted N times on the way." and "I'm stuck near x,y,z and couldn't get out, so I stopped walking." (REQ-TRV-2, 3); (pre-test) a task paused because he called her away or had her follow him (REQ-TRV-7), "My model gave no usable answer (<cause>)." (REQ-RES-17), "I couldn't get that command right, so I stopped." (below); (Reliability 2, I1-14) "My task system failed to start, so tasks and digging are off until I restart." when `Work.init` throws (REQ-REC-7) |
 | `done` | shown | the done line of a task the owner asked for (below); the text before `!endGoal` |
 | `detail` | dropped | the `*<owner> used X*` echo; command syntax; the model's text before a command in her own turns (self-prompted, system and mode-interrupt turns); task command lines in her own turns; the tidy line; a done report for a task she started herself; the hello line; the public "Restarting."/"Exiting."; mode `say()`; "Shutting up." and "newAction is disabled" (the model relays the returned text); the bot-to-bot mirror; (S2d) the unconfirmed wake (REQ-SLP-8) |
 
@@ -3715,8 +3767,23 @@ agent log, and every dropped line is logged).
     `report()`) go through the same queue since Reliability 2 (I1-16), awaited
     inside the turn, with `record: false` (their one history line is written
     by `report()`).
+  - *A command that did not run* (pre-test, PT-8). A reply whose command cannot
+    be read (single quotes, named arguments, a trailing comma, a double quote
+    inside an argument) or stands with its arguments inside code marks (as the
+    whole reply or fenced at its end; or came as the backend's own tool call)
+    runs nothing: the
+    whole reply and one hint naming the correct form go to history, nothing is
+    shown, and the model answers again. Three replies in a row that ran no
+    command (these, an unknown command, wrong arguments) end the turn with the
+    `alert` above; a command that ran resets the count. A command without
+    arguments inside code marks is a mention, also as the whole reply (the
+    command docs ask for mentions in backticks). A command only named in a
+    sentence is passed over for a later one with its arguments (PT-9), never for
+    one without; a malformed call is never replaced by another command; an
+    unquoted `!stop` wins over both.
   - *The done line.* A task the owner asked for ends with one short line,
-    `Task done: "<objective>".` (`done`); a task with a clear step keeps its
+    `Task done: "<objective>" (<steps>).` (`done`), the steps as `obtain oak_log
+    x12`, at most three (the start line names them too, PT-19); a task with a clear step keeps its
     whole done report (anything left must show); debug shows the whole report
     as before; a task she started herself sends its report to history only.
     The record's optional `notify_done` (version unchanged) is set at
@@ -3743,7 +3810,10 @@ agent log, and every dropped line is logged).
     unchanged, whatever the order the args are written in (a changed one
     starts again). When a count first reaches 2, code
     sends one `alert` line, "Step N blocked again: <reason>.", besides the
-    model's relay of the blocked report.
+    model's relay of the blocked report. The first time a step finds nothing in
+    reach, that report asks the model for the wider search itself
+    (`!searchForBlock("<the block she collects>", 256)`, then `!taskResume`), and
+    for the owner only if that finds none (pre-test, PT-11).
   - *Her death.* Work's `death` listener sends "I died at x, y, z; my task is
     paused." (or "I died at x, y, z." when no task was active), since the
     model's turn for a death is her own and quiet drops its text.

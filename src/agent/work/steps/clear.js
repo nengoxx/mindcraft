@@ -42,7 +42,7 @@ function* cells(box) {
             for (let z = box.z1; z <= box.z2; z++) yield new Vec3(x, y, z);
 }
 
-function distanceTo(box, p) {
+export function distanceTo(box, p) {
     const d = (v, lo, hi) => Math.max(lo - v, 0, v - hi);
     return Math.hypot(d(p.x, box.x1, box.x2), d(p.y, box.y1, box.y2), d(p.z, box.z1, box.z2));
 }

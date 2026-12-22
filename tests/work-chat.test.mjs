@@ -149,7 +149,7 @@ test('every raw owner task command is answered in quiet; the echo is not; the mo
     assert.equal(seen(agent).length, 7);
     assert.match(seen(agent).at(-1), /stone/);
     assert.deepEqual(seen(agent).slice(0, 6), [
-        'Task started: "walk" (1 step).',
+        'Task started: "walk" (go_to (40, 64, 0)).',
         'Task paused: "walk". !taskResume continues it.',
         'Task resumed: "walk".',
         'Task revised from step 1: now 1 step.',
@@ -161,7 +161,7 @@ test('every raw owner task command is answered in quiet; the echo is not; the mo
     await model.handleMessage('system', 'Walk over there.');
     assert.equal(model.work.record.status, 'active');
     assert.deepEqual(seen(model), []);
-    assert.ok(model.turns.some(t => t.content === 'Task started: "walk" (1 step).'));   // the history keeps it
+    assert.ok(model.turns.some(t => t.content === 'Task started: "walk" (go_to (40, 64, 0)).'));   // the history keeps it
     await model.work.cancelTask();
 });
 
@@ -172,7 +172,7 @@ test('a markers= box statement is shown alone as an alert, whoever started the t
     await agent.handleMessage('system', 'Clear the marked cube.');
     const statement = 'Clearing x 2..4, y 64..66, z 0..2: 27 cells inside the marked box; its outer layer stays.';
     assert.deepEqual(seen(agent), [statement]);
-    assert.ok(agent.turns.some(t => t.content === `Task started: "clear the cube" (1 step). ${statement}`));
+    assert.ok(agent.turns.some(t => t.content === `Task started: "clear the cube" (clear ${MARKER} markers (x 2..4, y 64..66, z 0..2)). ${statement}`));
     await agent.work.cancelTask();
 });
 
@@ -192,7 +192,7 @@ test('the done line: one short line only for a task the owner asked for (a clear
     const owner = setup();
     await F.ownerSays(owner, '!taskStart("walk", "go_to target=3,64,0")');
     assert.equal(owner.work.record.notify_done, true);
-    await until(owner, 'Task done: "walk".');
+    await until(owner, 'Task done: "walk" (go_to (3, 64, 0)).');
     const own = setup();
     own.work.startTask('walk', 'go_to target=3,64,0');
     assert.equal(own.work.record.notify_done, false);
@@ -220,7 +220,7 @@ test('the done line: one short line only for a task the owner asked for (a clear
     delete own.work.record.notify_done;
     own.work.write();                                         // the run reloads the record from disk
     assert.equal(own.work.record.requested_by, F.OWNER);
-    await until(own, 'Task done: "walk back".');
+    await until(own, 'Task done: "walk back" (go_to (0, 64, 1)).');
     assert.equal('notify_done' in F.readRecord(own), false);   // judged, not written back
 });
 
@@ -231,7 +231,7 @@ test('in quiet a clear the owner asked for ends with its whole report, not the s
     await F.until(() => seen(agent).some(l => l.startsWith('Task done: "clear the cube".')), { timeout: 4000 });
     await F.sleep(40);
     const done = seen(agent).filter(l => l.startsWith('Task done: "clear the cube"'));
-    assert.ok(done.length === 1 && done[0] !== 'Task done: "clear the cube".', seen(agent).join('\n'));
+    assert.ok(done.length === 1 && done[0].startsWith('Task done: "clear the cube". 1. clear '), seen(agent).join('\n'));
 });
 
 test('in quiet the outage notice, its recovery and a task failure are alerts (shown)', async () => {

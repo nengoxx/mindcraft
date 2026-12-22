@@ -18,6 +18,11 @@ export function shortArgs(step) {
     }
 }
 
+// What the steps do, for the owner's lines (PT-19): "obtain oak_log x12", at most STEPS_NAMED.
+const STEPS_NAMED = 3;
+export const stepsLine = steps => steps.slice(0, STEPS_NAMED).map(s => `${s.skill} ${shortArgs(s)}`)
+    .concat(steps.length > STEPS_NAMED ? '…' : []).join('; ');
+
 function ago(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
     return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`;

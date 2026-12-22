@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { loadConfig, appEnvironment, proxyArguments } from './config.mjs';
-import { owned, record, clearExitedReceipt, portOpen, waitFor, stopOwned } from './process.mjs';
+import { owned, record, clearExitedReceipt, portOpen, waitFor, stopOwned, timedLines } from './process.mjs';
 import { updateProxy } from './update.mjs';
 
 if (process.platform !== 'linux') throw new Error('Use the PowerShell helpers on Windows.');
@@ -69,18 +69,23 @@ function launch(executable, args, receipt, label, cwd) {
     // Separate signal groups, still foreground-owned/waited; never unref/daemonize.
     const child = spawn(executable, args, { cwd, env: appEnvironment(c), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let receiptIdentity;
+    // The log file carries times; the terminal output stays as it is.
+    const out = timedLines(line => log.write(line));
+    const err = timedLines(line => log.write(line));
     const completion = new Promise((resolve, reject) => {
         child.once('error', reject);
         child.once('close', (code, signal) => {
             try { if (receiptIdentity) clearExitedReceipt(receipt, receiptIdentity); }
             catch (e) { console.error(`Receipt cleanup: ${e.message}`); }
+            out.end();
+            err.end();
             log.end(() => resolve({ code, signal }));
         });
     });
     // Mark rejection handled during readiness waits, then observe it below.
     completion.catch(() => {});
-    child.stdout.on('data', bytes => { log.write(bytes); process.stdout.write(bytes); });
-    child.stderr.on('data', bytes => { log.write(bytes); process.stderr.write(bytes); });
+    child.stdout.on('data', bytes => { out.push(bytes); process.stdout.write(bytes); });
+    child.stderr.on('data', bytes => { err.push(bytes); process.stderr.write(bytes); });
     child.once('spawn', () => {
         try { receiptIdentity = record(receipt, child.pid); }
         catch (e) { console.error(e.message); child.kill('SIGTERM'); }

@@ -11,7 +11,8 @@ import { runtimePath } from '../utils/runtime_paths.js';
 // while the SDK's own retries and back-off happen inside one call and one line.
 // The native tool path (I2) is logged by the same wrapper when it calls create.
 // The same wrapper is the outage seam (REQ-RES-17): a caller that passes an
-// `outcome` object learns when the model was unreachable, with gpt.js unchanged.
+// `outcome` object learns when the model was unreachable (`unreachable`), or
+// when its last attempt gave no usable answer (`failed`, PT-7), with gpt.js unchanged.
 export class OpenAITools extends GPT {
     static prefix = 'openai_tools';
 
@@ -27,6 +28,9 @@ export class OpenAITools extends GPT {
             // params sent over the model's own, each replacing the one it names.
             const { kind = null, task_id = null, outcome = null, kind_params = null, ...requestOptions } = options;
             if (kind_params) body = { ...body, ...kind_params };
+            // PT-7: `failed` describes the last attempt only (gpt.js may send a
+            // context overflow again with a shorter history).
+            if (outcome) outcome.failed = null;
             const started = Date.now();
             const request = create(body, requestOptions);
             // The SDK's own APIPromise is returned, so awaiting it and withResponse()
@@ -36,10 +40,15 @@ export class OpenAITools extends GPT {
             // These handlers are attached before gpt.js awaits the request, so
             // `outcome` is set before gpt.js turns the error into its reply text.
             request.then(
-                response => logRequest(kind, task_id, body, response, null, started),
+                response => {
+                    if (outcome && response?.choices?.[0]?.finish_reason === 'length') outcome.failed = 'cut at max_tokens';
+                    logRequest(kind, task_id, body, response, null, started);
+                },
                 error => {
                     const cause = unreachableCause(error);
                     if (outcome && cause) outcome.unreachable = cause;
+                    // A 4xx is no outage: the status only, never the message (as unreachableCause).
+                    if (outcome && error?.status >= 400 && error.status < 500) outcome.failed = `HTTP ${error.status}`;
                     logRequest(kind, task_id, body, null, error, started);
                 });
             return request;
@@ -73,13 +82,20 @@ export function unreachableCause(error) {
 function requestRecord(kind, task_id, body, response, error, started) {
     const usage = response?.usage;
     const choice = response?.choices?.[0];
+    const { messages, model, ...params } = body ?? {};
     return {
         time: new Date(started).toISOString(),
         kind,
         task_id,
+        // PT-13: the requested and the served model (a backend may ignore the
+        // requested name), and the other body params as sent.
+        model: model ?? null,
+        served_model: response?.model ?? null,
+        params,
         // The full messages exactly as sent: what the model was given is what these
         // logs exist to inspect.
-        prompt: body?.messages ?? null,
+        prompt: messages ?? null,
+        reply: choice?.message?.content ?? null,
         prompt_tokens: usage?.prompt_tokens ?? null,
         // OpenAI's field, else llama.cpp's prompt-cache count.
         cached_tokens: usage?.prompt_tokens_details?.cached_tokens ?? response?.timings?.cache_n ?? null,

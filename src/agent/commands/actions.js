@@ -199,7 +199,7 @@ export const actionsList = [
         params: {'name': { type: 'string', description: 'The name to remember the location as.' }},
         perform: async function (agent, name) {
             const pos = agent.bot.entity.position;
-            agent.memory_bank.rememberPlace(name, pos.x, pos.y, pos.z);
+            agent.memory_bank.rememberPlace(name, pos.x, pos.y, pos.z, agent.bot.game.dimension);
             return `Location saved as "${name}".`;
         }
     },
@@ -208,12 +208,21 @@ export const actionsList = [
         description: 'Go to a saved location.',
         params: {'name': { type: 'string', description: 'The name of the location to go to.' }},
         perform: runAsAction(async (agent, name) => {
-            const pos = agent.memory_bank.recallPlace(name);
-            if (!pos) {
-            skills.log(agent.bot, `No location named "${name}" saved.`);
-            return;
+            // Fork carry (PT-10): a miss names what is saved, no walk to another
+            // dimension, and the arrival names the place.
+            const place = agent.memory_bank.recallPlace(name);
+            if (!place) {
+                const saved = agent.memory_bank.getKeys();
+                skills.log(agent.bot, `No location named "${name}" saved.${saved ? ` Saved: ${saved}.` : ''}`);
+                return;
             }
-            await skills.goToPosition(agent.bot, pos[0], pos[1], pos[2], 1);
+            const here = agent.bot.game.dimension;
+            if (place.dimension && place.dimension !== here) {
+                skills.log(agent.bot, `"${place.name}" is in ${place.dimension} and you are in ${here}, so you did not walk.`);
+                return;
+            }
+            if (await skills.goToPosition(agent.bot, place.x, place.y, place.z, 1))
+                skills.log(agent.bot, `You are at "${place.name}".`);
         })
     },
     {

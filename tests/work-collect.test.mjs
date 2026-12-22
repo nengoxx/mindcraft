@@ -90,6 +90,40 @@ test('an error and a dig by someone else are reasons, not counts', async () => {
     assert.match(bot.output, /^Collected 1 of 3 dirt\. 2 could not be dug: No path to the block; changed\. Inventory net change: \+1 dirt\.$/m);
 });
 
+test('PT-21: a block that fails does not use up the count; at most three tries more than the count', async () => {
+    const world = new F.World();
+    for (let x = 2; x <= 20; x++) world.set(x, 64, 0, 'dirt');
+    const agent = setup({ world });
+    const bot = agent.bot;
+    let failing = 2;
+    bot.hooks.collect = async () => { if (failing-- > 0) throw new Error('No path to the block'); };
+    assert.equal(await skills.collectBlock(bot, 'dirt', 3), true);
+    assert.equal(dug(bot).length, 5);
+    assert.match(bot.output, /^Collected 3 of 3 dirt\. 2 could not be dug: No path to the block\. Inventory net change: \+3 dirt\.$/m);
+    failing = Infinity;
+    bot.output = '';
+    bot.calls.length = 0;
+    assert.equal(await skills.collectBlock(bot, 'dirt', 2), false);
+    assert.equal(dug(bot).length, 5, '2 + 3');
+    assert.match(bot.output, /^Collected 0 of 2 dirt\. 5 could not be dug: /m);
+});
+
+test('PT-21: it stops at the count also when the drop has another name', async () => {
+    const world = new F.World();
+    for (let x = 2; x <= 12; x++) world.set(x, 64, 0, 'stone');
+    const { bot } = setup({ world });
+    assert.equal(await skills.collectBlock(bot, 'stone', 2), true);
+    assert.equal(dug(bot).length, 2);
+    assert.match(bot.output, /^Collected 2 of 2 stone\. Inventory net change: \+2 cobblestone\.$/m);
+});
+
+test('B-6: an unknown player name gives a reason, not a raw error', async () => {
+    const { bot } = setup({ inventory: { dirt: 1 } });
+    assert.equal(await skills.goToPlayer(bot, 'nobody'), false);
+    assert.equal(await skills.giveToPlayer(bot, 'dirt', 'nobody', 1), false);
+    assert.equal(bot.output.match(/Could not find nobody\./g).length, 2);
+});
+
 test('her completed dig counts only when the cell no longer holds the block (a server correction)', async () => {
     const world = new F.World();
     world.set(2, 64, 0, 'dirt');
@@ -708,7 +742,8 @@ test('C1: a falling block the server puts back after a refused dig is not counte
             bot.take('sand', 1);
         });
         assert.equal(await skills.collectBlock(bot, 'sand', 1), false, above);
-        assert.match(bot.output, /^Collected 0 of 1 sand\. 1 could not be dug: still there\. Inventory net change: none\.$/m, above);
+        // PT-21: the sand on top is tried too, since the first one did not count.
+        assert.match(bot.output, new RegExp(`^Collected 0 of 1 sand\\. ${above === 'sand' ? 2 : 1} could not be dug: still there\\. Inventory net change: none\\.$`, 'm'), above);
         assert.equal(world.block(at(3, 65, 0)).name, above);
     }
 });

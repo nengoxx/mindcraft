@@ -36,12 +36,11 @@ const { selectAPI, createModel } = await import('../src/models/_model_map.js');
 const URL = 'http://127.0.0.1:1/v1';
 const KINDS = ['decision', 'summary', 'coding', 'bot_responder'];
 const FIELDS = ['cached_tokens', 'completion_tokens', 'duration_ms', 'error', 'finish_reason', 'kind',
-    'prompt', 'prompt_tokens', 'reasoning_chars', 'task_id', 'time'];
+    'model', 'params', 'prompt', 'prompt_tokens', 'reasoning_chars', 'reply', 'served_model', 'task_id', 'time'];
 const completion = (content, extra = {}) => ({
     choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content, ...extra.message } }],
     ...extra.response,
 });
-// gpt.js appends the stop sequence to the turns it is given, so each call gets fresh ones.
 const turns = () => [{ role: 'user', content: 'owner: get 40 oak planks' }, { role: 'assistant', content: 'On it.' },
     { role: 'user', content: 'owner: hurry' }];
 
@@ -68,7 +67,7 @@ test('a profile selects the provider with api openai_tools', () => {
 test('logs one line per request with every REQ-OBS-1 field, for each request kind', async () => {
     reply = () => completion('done', {
         message: { reasoning_content: 'thinking hard' },
-        response: { usage: { prompt_tokens: 120, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 100 } } },
+        response: { model: 'served-fixture', usage: { prompt_tokens: 120, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 100 } } },
     });
     const model = new OpenAITools('fixture', URL, { max_tokens: 64 });
     for (const kind of KINDS)
@@ -82,6 +81,7 @@ test('logs one line per request with every REQ-OBS-1 field, for each request kin
         assert.equal(new Date(line.time).toISOString(), line.time);
         assert.deepEqual(line.prompt, calls[i].body.messages);
         assert.match(line.prompt[0].content, new RegExp(`system for ${KINDS[i]}`));
+        assert.deepEqual([line.model, line.served_model, line.params, line.reply], ['fixture', 'served-fixture', { max_tokens: 64 }, 'done']);   // PT-13
         assert.equal(line.prompt_tokens, 120);
         assert.equal(line.cached_tokens, 100);
         assert.equal(line.completion_tokens, 7);
@@ -569,10 +569,99 @@ test('I1-2: a summary request carries work.request_params.summary over the model
     // Fix wave 1: the default also caps the summary's reasoning with the profile's budget key.
     assert.deepEqual([summary.reasoning_budget_tokens, summary.max_tokens, summary.chat_template_kwargs], [128, 8192, { enable_thinking: false }]);
     assert.deepEqual(logLines()[1].prompt, summary.messages);
+    // PT-13: the params as sent, the per-kind ones included.
+    assert.deepEqual(logLines()[1].params, { reasoning_budget_tokens: 128, max_tokens: 8192, chat_template_kwargs: { enable_thinking: false } });
     for (const call of calls) assert.equal('kind_params' in call.options, false);   // never an HTTP option
     // The profile sets its own per-kind params (replacing the default map whole).
     calls.length = 0;
     prompter.work_config = loadWorkConfig({ request_params: { summary: { reasoning_budget_tokens: 128 } } });
     await prompter.promptMemSaving(history.turns.slice(0, 5));
     assert.deepEqual([calls[0].body.reasoning_budget_tokens, 'chat_template_kwargs' in calls[0].body], [128, false]);
+});
+
+// --- the pre-test batch (docs/audits/pretest_audit.md) --------------------------------
+
+const { strictFormat } = await import('../src/utils/text.js');
+const sent = () => calls.at(-1).body;
+
+test('PT-4: strictFormat never changes its input and is stable over repeated passes', () => {
+    const input = [{ role: 'system', content: ' rules ' }, { role: 'user', content: 'a' }, { role: 'user', content: 'b' },
+        { role: 'assistant', content: 'c' }, { role: 'assistant', content: 'd' }];
+    const before = structuredClone(input);
+    const first = strictFormat(input);
+    assert.deepEqual(input, before);
+    assert.deepEqual(first.map(m => m.content), ['SYSTEM: rules\na\nb', 'c', '_', 'd']);
+    assert.deepEqual(strictFormat(input), first);
+    for (const m of first) m.content += '***';   // the formatted messages are the caller's own
+    assert.deepEqual(input, before);
+    assert.deepEqual(strictFormat([{ role: 'assistant', content: 'x' }, { role: 'assistant', content: 'y' }]).map(m => m.content), ['_', 'x', '_', 'y']);
+});
+
+test('PT-4: two user messages in a row are sent once, in order and with no marker, also on the third send of the same turns', async () => {
+    const model = new OpenAITools('fixture', URL);
+    const history = [{ role: 'user', content: 'owner: no' }, { role: 'user', content: 'owner: get 10 oak logs' },
+        { role: 'assistant', content: 'On it.' }, { role: 'user', content: 'owner: hurry' }, { role: 'system', content: 'Task done.' }];
+    for (let i = 0; i < 3; i++) {
+        await model.sendRequest(history, 'sys', undefined, { kind: 'decision' });
+        assert.deepEqual(sent().messages, [
+            { role: 'user', content: 'SYSTEM: sys\nowner: no\nowner: get 10 oak logs' },
+            { role: 'assistant', content: 'On it.' },
+            { role: 'user', content: 'owner: hurry\nSYSTEM: Task done.' }]);
+    }
+});
+
+test('PT-4, PT-5: stop is sent only when the caller or the profile names one, whatever the model is called', async () => {
+    for (const name of ['fixture', 'fixture-3.5', 'o1-fixture', 'o3']) {
+        await new OpenAITools(name, URL).sendRequest(turns(), 'sys');
+        assert.equal('stop' in sent(), false, name);
+        await new OpenAITools(name, URL).sendRequest(turns(), 'sys', 'END');
+        assert.equal(sent().stop, 'END', name);
+        await new OpenAITools(name, URL, { stop: ['</s>'] }).sendRequest(turns(), 'sys');
+        assert.deepEqual(sent().stop, ['</s>'], name);
+    }
+});
+
+test('PT-4: the Responses path keeps its marker, once per message, and cuts the reply at it', async () => {
+    const model = new GPT('gpt-fixture', undefined);
+    let request;
+    model.openai.responses = { create: async body => { request = body; return { output_text: 'Hello***owner: x' }; } };
+    assert.equal(await model.sendRequest([{ role: 'user', content: 'a' }, { role: 'user', content: 'b' }], 'sys'), 'Hello');
+    assert.deepEqual(request.input, [{ role: 'user', content: 'a\nb***' }]);
+});
+
+test('PT-5: an api the profile names wins over "local" in the model name; without one the old rewrite stays', () => {
+    const named = selectAPI({ api: 'openai_tools', url: URL, model: 'my-local-model' });
+    assert.deepEqual([named.api, named.model], ['openai_tools', 'my-local-model']);
+    assert.deepEqual(selectAPI({ api: 'local', model: 'x' }).api, 'ollama');
+    const bare = selectAPI('local/x');
+    assert.deepEqual([bare.api, bare.model], ['ollama', 'x']);
+});
+
+test('PT-7: outcome.failed is the last attempt\'s short cause: a cut reply or a 4xx, cleared by each new request', async () => {
+    const model = new OpenAITools('fixture', URL);
+    const bad = status => Object.assign(new Error(`private text for ${status}`), { status });
+    for (const [answer, failed] of [
+        [() => ({ choices: [{ finish_reason: 'length', message: { content: 'cut' } }] }), 'cut at max_tokens'],
+        [() => { throw bad(400); }, 'HTTP 400'], [() => { throw bad(429); }, 'HTTP 429'], [() => { throw bad(503); }, null], [() => completion('ok'), null]]) {
+        const outcome = {};
+        reply = answer;
+        await model.sendRequest(turns(), 'sys', undefined, { kind: 'decision', outcome });
+        assert.equal(outcome.failed, failed);
+    }
+    // gpt.js sends a context overflow again with a shorter history: its success counts.
+    let n = 0;
+    reply = () => { if (n++ === 0) throw Object.assign(bad(400), { code: 'context_length_exceeded' }); return completion('ok'); };
+    const outcome = {};
+    assert.equal(await model.sendRequest(turns(), 'sys', undefined, { kind: 'decision', outcome }), 'ok');
+    assert.deepEqual([n, outcome.failed], [2, null]);
+});
+
+test('PT-8: a native tool call with no text comes back as <tool_call> text; it is never stored as a memory summary', async () => {
+    reply = () => ({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null,
+        tool_calls: [{ id: '1', type: 'function', function: { name: 'inventory', arguments: '{"a": 1}' } }] } }] });
+    const text = await new OpenAITools('fixture', URL).sendRequest(turns(), 'sys');
+    assert.equal(text, '<tool_call>{"name":"inventory","arguments":"{\\"a\\": 1}"}</tool_call>');
+    assert.equal(logLines()[0].reply, null);
+    const { history } = memoryAgent();
+    await assert.rejects(history.summarizeMemories([]), /Invalid memory summary/);
 });

@@ -1,5 +1,5 @@
 // Live-test helper: talk to the running bot through the local MindServer.
-// Usage: node operator/live.mjs state | listen | say "<text>" | settings <out.json> | set <settings.json> | restart
+// Usage: node operator/live.mjs state | listen | say "<text>" | settings <out.json> | set <settings.json> | start | restart
 // `say` speaks as the owner (settings `only_chat_with[0]`): the bot obeys only its
 // owner, so owner requests, answers and raw `!commands` must come from that name.
 // A message containing an unquoted `!command` runs that command raw; anything
@@ -11,8 +11,8 @@ import { loadConfig } from './config.mjs';
 const config = loadConfig();
 const owner = config.settings.only_chat_with?.[0];
 const [cmd, arg] = process.argv.slice(2);
-const usage = 'Usage: node operator/live.mjs state | listen | say "<text>" | settings <out.json> | set <settings.json> | restart';
-if (!['state', 'listen', 'say', 'settings', 'set', 'restart'].includes(cmd)
+const usage = 'Usage: node operator/live.mjs state | listen | say "<text>" | settings <out.json> | set <settings.json> | start | restart';
+if (!['state', 'listen', 'say', 'settings', 'set', 'start', 'restart'].includes(cmd)
     || (['say', 'settings', 'set'].includes(cmd) && !arg)) {
     console.error(usage);
     process.exit(2);
@@ -50,9 +50,10 @@ socket.on('connect', () => {
     } else if (cmd === 'set') {
         socket.emit('set-agent-settings', name, JSON.parse(fs.readFileSync(arg, 'utf8')));
         setTimeout(() => done('set'), 800);
-    } else if (cmd === 'restart') {
-        socket.emit('restart-agent', name);
-        setTimeout(() => done('restart sent'), 800);
+    } else if (cmd === 'start' || cmd === 'restart') {
+        // Either one starts an agent that is not running; a running one restarts.
+        socket.emit(`${cmd}-agent`, name);
+        setTimeout(() => done(`${cmd} sent`), 800);
     }
 });
 if (cmd !== 'listen') setTimeout(() => { console.error('timeout'); process.exit(2); }, 8000);

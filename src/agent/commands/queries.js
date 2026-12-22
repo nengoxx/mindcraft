@@ -6,6 +6,8 @@ import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks
 import { load } from 'cheerio';
 import { getStructureInfo, findStructureSite } from '../npc/build_goal.js';
 
+const WIKI_MAX_CHARS = 4000;
+
 const pad = (str) => {
     return '\n' + str + '\n';
 }
@@ -72,6 +74,10 @@ export const queryList = [
 
             res += '\n- Nearby Human Players: ' + (players.length > 0 ? players.join(', ') : 'None.');
             res += '\n- Nearby Bot Players: ' + (bots.length > 0 ? bots.join(', ') : 'None.');
+
+            const places = agent.memory_bank?.getKeys(); // fork carry (PT-10)
+            if (places)
+                res += `\n- Saved places: ${places}`;
 
             res += '\n' + agent.bot.modes.getMiniDocs() + '\n';
             return pad(res);
@@ -344,7 +350,11 @@ export const queryList = [
 
                 const divContent = parserOutput.text();
             
-                return divContent.trim();
+                // Fork carry (PT-20): a whole page would stay in every later prompt.
+                const text = divContent.trim();
+                if (text.length <= WIKI_MAX_CHARS) return text;
+                const note = `\n[Cut here: the page has ${text.length} characters.]`;
+                return text.slice(0, WIKI_MAX_CHARS - note.length) + note;
               } catch (error) {
                 console.error("Error fetching or parsing HTML:", error);
                 return `The following error occurred: ${error}`

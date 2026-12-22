@@ -1,3 +1,4 @@
+import { inspect } from 'util';
 import { sendOutputToServer } from './mindserver_proxy.js';
 
 // Definitions of error types, keywords, and full human-readable messages.
@@ -73,6 +74,9 @@ export function parseKickReason(reason) {
 // Centralized handler for disconnections.
 export function handleDisconnection(agentName, reason) {
     const { type, msg } = parseKickReason(reason);
+    // Fork carry (PT-27 C-9): the message above may name another cause, so the
+    // reason as it came goes to the console too.
+    console.error('Disconnect reason:', inspect(reason, { depth: 8, breakLength: Infinity }));
     
     // Format: [LoginGuard] Error Message
     const finalMsg = `[LoginGuard] ${msg}`;

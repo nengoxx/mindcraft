@@ -86,6 +86,7 @@ export function newRecord({ objective, request_text, requested_by, anchor, steps
         plan: steps.map((step, i) => newStep(i + 1, step.skill, step.args)),
         cursor: 0,
         structures: [],
+        goods: [], // REQ-OBT-11: [{item, count, at}], what her steps obtained for the owner (Work.keptGoods)
         interruptions: { count: 0, last: null },
         pending_question: null, // REQ-REC-12: set while code waits for the owner's answer
         clean_stop: false,

@@ -1526,7 +1526,7 @@ add the protected-block diff. Interventions: target 0.
 - **Goal.** Find blocks, mobs, animals, villagers and structures beyond loaded
   chunks, remember places, report honestly.
 - **SPEC.** REQ-FIND-1 … 11, 13, 14, 17 … 19 (I4 parts); REQ-SAFE-8; answers OQ-5.
-- **Files.** `src/agent/work/places.js` (the persisted `MemoryBank` backing),
+- **Files.** `src/agent/memory_bank.js` (persisted since PT-10),
   `locate.js`, `explore.js`, `steps/find.js`, `steps/go_to.js` (place targets),
   `data/structure_signatures.json`; `tests/work-find.test.mjs`,
   `work-places.test.mjs`.
@@ -1723,11 +1723,16 @@ Needs only the compiler, validator and fixture verifier; no game.
 - An agent-only restart (MindServer restart or `!restart`) is a **crash restart**
   for the task layer from S2 on: an active task resumes by itself. **Finish or
   cancel any task before deploying.** Restart deliberately mid-task only to test
-  crash resume. A MindServer UI stop then start is a fresh start (`clean_stop`),
-  so the task loads paused.
+  crash resume. A MindServer UI stop then start is a fresh start only for the
+  task (`clean_stop`: it loads paused); the memory is loaded.
 - Agent-only restarts always load the saved memory (`load_mem=true`,
-  process/agent_process.js:49). Keep the saved memory current or archived (see
+  process/agent_process.js). Keep the saved memory current or archived (see
   HANDOFF).
+- **Swapping the model** (or testing with a clean memory): edit the profile on
+  disk, `operator/mindcraft.sh stop`, move the bot's `memory.json` and
+  `places.json` away, `operator/mindcraft.sh start`, then check its
+  `last_profile.json` (all in `runtime/bots/<name>/`) for the model and its
+  settings. `live.mjs start` and an agent-only restart keep the cached profile.
 - If the bot drops anyway (for example kicked as AFK), tell the owner so he can
   start the server again.
 - Never leave the bot disconnected on purpose for more than a few minutes. Do the

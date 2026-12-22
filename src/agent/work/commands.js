@@ -56,10 +56,10 @@ export function blockPositions(bot, name, range) {
 }
 
 const DSL_HELP = 'Steps: one string, steps separated by ";", each "skill key=value ...": ' +
-    'obtain item=<item> count=<1-256>; go_to target=here|owner|<x>,<y>,<z>; give player=<name> item=<item> count=<n>; ' +
+    'obtain item=<item> count=<1-256> (count is how many she holds in the end, what she already has included); go_to target=here|owner|<x>,<y>,<z>; give player=<name> item=<item> count=<n>; ' +
     'clear box=<x1>,<y1>,<z1>:<x2>,<y2>,<z2> (exactly those cells) or clear markers=<exact block name> [shell=keep|clear] ' +
     '(the box marked by those blocks; keep, the default, clears only the inside). ' +
-    "Free text goes in single quotes; never put a double quote inside an argument (that gives an argument-count error). " +
+    "Free text goes in single quotes; never put a double quote inside an argument (the call is then not run). " +
     'At most 8 steps. Example: !taskStart("40 oak planks", "obtain item=oak_planks count=40")';
 
 // REQ-CHAT-1: the line follows the turn (shown in the owner's turns, a raw

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import Vec3 from 'vec3';
 import { getCommand, containsCommand } from '../commands/index.js';
 import * as skills from '../library/skills.js';
+import * as world from '../library/world.js';
 import { findAllBlocks } from './commands.js';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
@@ -20,8 +21,8 @@ import { Upkeep, ITEMS_LABEL, FOLLOW_LABEL } from './inventory.js';
 import { Combat } from './combat.js';
 import { Travel } from './travel.js';
 import { newQuestion, parseAnswer } from './ask.js';
-import { renderView } from './view.js';
-import { stepResult, doneReport, doneLine, blockedReport, blockedAgainLine, deathLine, failedReport, goalStopped, chatLines } from './report.js';
+import { renderView, stepsLine } from './view.js';
+import { stepResult, doneReport, doneLine, blockedReport, isNoneReachable, blockedAgainLine, deathLine, failedReport, goalStopped, chatLines } from './report.js';
 
 // The work module (SPEC §5): task record, runner, resume, protection and the
 // hooks into Mindcraft. One instance per agent process (agent.work).
@@ -324,8 +325,13 @@ export class Work {
                 work.lastRun = { label: l, promise };
                 return promise;
             };
-            if (work.travel?.keeps(label, opts)) return work.travel.run(label, fn, opts, start);
-            return start(label, fn, opts);
+            const calledAway = work.travel?.calledAway(label);   // PT-18, read before the walk cuts the task
+            const run = work.travel?.keeps(label, opts) ? work.travel.run(label, fn, opts, start) : start(label, fn, opts);
+            if (!calledAway) return run;
+            return run.then(result => {
+                calledAway(result);
+                return result;
+            });
         };
         actions.runAction = wrapped;
         this.disposers.push(() => { if (actions.runAction === wrapped) actions.runAction = runAction; });
@@ -675,20 +681,59 @@ export class Work {
     neededItems() {
         const items = new Set();
         const record = this.record;
-        if (!record) return items;
-        // A finished task's goods (gear design r5 §5; DECISIONS 2026-11-13: "a
-        // finished task's goods stay 30 minutes or until the next task, even
-        // over the cap"): the obtain targets of the last done task, from its
-        // `done_at` (a record done before it was stamped protects nothing).
-        const keepMs = (this.config.inventory.done_keep_min ?? 0) * 60000;
-        if (record.status === 'done' && Number.isFinite(record.done_at) && this.now() - record.done_at < keepMs)
-            for (const step of record.plan) if (step.skill === 'obtain' && step.args?.item) items.add(step.args.item);
+        if (isTerminal(record)) return items;   // an ended task's goods are the floors (keptGoods)
         const ctx = this.runner.ctx();
         for (const step of record.plan.slice(record.cursor)) {
             if (step.status === 'done') continue;
             for (const item of STEPS[step.skill].neededItems(ctx, step)) items.add(item);
         }
         return items;
+    }
+
+    // --- the goods her steps obtained (REQ-OBT-11, PT-1; DECISIONS 2026-12-22:
+    // a finished task's goods stay an hour, and a new task does not end that) ---
+    // `record.goods` holds one entry per item: `count`, the total to keep, and
+    // `at`, when its task ended (null while it lives: protected at any age).
+
+    // A done obtain step: its count is a held total, so counts are never added up.
+    goodsObtained(item, count) {
+        const goods = this.record.goods ??= [];
+        const entry = goods.find(g => g.item === item);
+        if (!entry) goods.push({ item, count, at: null });
+        else Object.assign(entry, { count: Math.max(entry.count, count), at: null });
+    }
+
+    // The player picked up `count` of a give step's item: written at once, since
+    // a confirmation may come after the task was paused or ended.
+    goodsGiven(item, count) {
+        const entry = this.record.goods?.find(g => g.item === item);
+        if (entry) {
+            entry.count -= count;
+            this.record.goods = this.record.goods.filter(g => g.count > 0);
+        }
+        this.write();
+    }
+
+    protectedGoods(record) {
+        const keepMs = this.config.inventory.done_keep_min * 60000;
+        return (record?.goods ?? []).filter(g => g.at == null || this.now() - g.at < keepMs);
+    }
+
+    // Map(item → count) of the goods still protected: the removal planner's floors.
+    keptGoods() {
+        return new Map(this.protectedGoods(this.record).map(g => [g.item, g.count]));
+    }
+
+    // A task ends, however it does: what she holds for the obtain step it leaves
+    // unfinished is goods too, and the clock of its goods starts.
+    end(record, status, reason = null) {
+        setStatus(record, status, reason);
+        const step = record.plan[record.cursor];
+        if (step?.skill === 'obtain' && step.status !== 'done') {
+            const held = world.getInventoryCounts(this.agent.bot)[step.args.item] || 0;
+            if (held) this.goodsObtained(step.args.item, Math.min(held, step.args.count));
+        }
+        for (const g of record.goods ?? []) g.at ??= this.now();
     }
 
     stepResult(step) {
@@ -799,7 +844,7 @@ export class Work {
         const record = this.record;
         if (record?.status !== 'active' || generation !== this.planGeneration) return;
         const actions = this.agent.actions;
-        if (actions.resume_func && !this.ours()) return this.pause(`replaced: ${actions.resume_name}`);
+        if (actions.resume_func && !this.ours()) return this.pauseReplaced();
         if (deadline && step) {
             step.attempts++;
             step.no_progress++;
@@ -821,7 +866,7 @@ export class Work {
     watch() {
         if (this.record?.status !== 'active') return;
         const actions = this.agent.actions;
-        if (actions.resume_func && !this.ours() && !this.runner.executing) this.pause(`replaced: ${actions.resume_name}`);
+        if (actions.resume_func && !this.ours() && !this.runner.executing) this.pauseReplaced();
     }
 
     // The self-heal timer (REQ-RES-10), also the stall clock while no run writes.
@@ -880,13 +925,28 @@ export class Work {
         this.write();
     }
 
+    // PT-18: he called her off the task (a far walk, a follow): it waits for his
+    // word, and she says so.
+    pauseForOwner(reason) {
+        this.pause(reason);
+        this.deliver(`I've paused "${this.record.objective}"; tell me to continue when you want me back at it.`, { category: 'alert' })
+            .catch(err => console.error('[work] could not say the task is paused:', err?.message ?? err));
+    }
+
+    // Another resumable action took the task's place.
+    pauseReplaced() {
+        const label = this.agent.actions.resume_name;
+        if (label === FOLLOW_LABEL) this.pauseForOwner(`replaced: ${label}`);
+        else this.pause(`replaced: ${label}`);
+    }
+
     // The in-task sweep flag belongs to its task (REQ-OWN-8).
     endTidyFlag() {
         if (this.runner) this.runner.tidyAfterMode = null;
     }
 
     cancel(reason) {
-        setStatus(this.record, 'cancelled', reason);
+        this.end(this.record, 'cancelled', reason);
         this.endTidyFlag();
         this.record.goal = null;
         this.goalEpoch++;
@@ -942,7 +1002,8 @@ export class Work {
             // at the turn's entry, so that turn's voice is `alert`.
             this.handoff = { message: report, ownerTask };
             try {
-                this.agent.handleMessage('system', report);
+                Promise.resolve(this.agent.handleMessage('system', report))
+                    .catch(err => console.error('[work] could not hand the blocked report over:', err?.message ?? err));   // PT-27 A-17
             } finally {
                 this.handoff = null;
             }
@@ -1200,9 +1261,7 @@ export class Work {
     }
 
     finishDone() {
-        setStatus(this.record, 'done');
-        // Stamped once (gear design r5 §5): later saves move updated_at, never done_at.
-        this.record.done_at ??= this.now();
+        this.end(this.record, 'done');
         this.endTidyFlag();
         this.releaseResume();
         this.log('done');
@@ -1227,7 +1286,7 @@ export class Work {
     }
 
     fail(reason) {
-        setStatus(this.record, 'failed', reason);
+        this.end(this.record, 'failed', reason);
         this.endTidyFlag();
         this.releaseResume();
         this.log(`failed: ${reason}`);
@@ -1347,7 +1406,7 @@ export class Work {
         const { steps, errors } = planFromText(ctx, stepsText);
         if (errors.length) return { ok: false, message: refusal('!taskStart', errors) };
         if (old && !isTerminal(old)) {
-            setStatus(old, 'cancelled', 'superseded');
+            this.end(old, 'cancelled', 'superseded');
             this.log('superseded by a new task');
             this.write();
         }
@@ -1360,13 +1419,14 @@ export class Work {
             objective: String(objective), request_text, requested_by: owner,
             anchor: ctx.anchor, steps, now: this.now(), notify_done: this.ownerTurn(),
         });
+        record.goods = this.protectedGoods(old);   // with their stamps
         this.adopt(record);
         this.activate();
         this.write();
         this.log(`started: "${record.objective}" with ${steps.length} step(s)`);
         this.scheduleRun();
         const { inline, statement } = this.statements(steps);
-        return { ok: true, message: `Task started: "${record.objective}" (${steps.length} step${steps.length === 1 ? '' : 's'}).${inline}`, statement };
+        return { ok: true, message: `Task started: "${record.objective}" (${stepsLine(steps)}).${inline}`, statement };
     }
 
     // !taskRevise (REQ-PLAN-6): replace the steps from from_step on; done steps
@@ -1436,6 +1496,9 @@ export class Work {
         if (step) {
             step.status = 'pending';
             step.attempts = 0;
+            // PT-6: the old spot has just proved empty, so she gathers from where
+            // she stands. After any other stop the walk back to the work stays.
+            if (record.status === 'blocked' && isNoneReachable(record.reason)) step.work_pos = null;
             if (step.progress) { step.progress.stalled_s = 0; step.progress.junk_drops = 0; step.progress.junk_givebacks = 0; }
             // A resumed give starts a new baseline: it re-gives only the
             // outstanding count from what is in the inventory now.

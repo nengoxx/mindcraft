@@ -97,6 +97,115 @@ test('quoted owner/model messages remain conversation with no action or retry in
     assert.equal(turns.some(turn => turn.source === 'system'), false);
 });
 
+test('PT-9: a command named in a sentence is passed over for the real call after it', () => {
+    const call = '!craftRecipe("dark_oak_planks", 1)';
+    const message = `I'll use !craftRecipe to get the planks.\n${call} Trailing prose.`;
+    assert.deepEqual(commands.parseCommandMessage(message), { commandName: '!craftRecipe', args: ['dark_oak_planks', 1] });
+    assert.equal(commands.commandStart(message), message.indexOf(call));
+    assert.equal(commands.truncCommandMessage(message), `I'll use !craftRecipe to get the planks.\n${call}`);
+    assert.equal(commands.commandSlip(message), null);
+    // Also an unknown one with a list, and the owner's safety word; no other command without one.
+    assert.equal(commands.containsCommand('First !craftRecipe, but let me look: !inventory'), '!craftRecipe');
+    assert.equal(commands.containsCommand('Not !craftRecipe, just !stop'), '!stop');
+    assert.equal(commands.containsCommand('Not !craftRecipe. !craftIt("x")'), '!craftIt');
+    // Nothing better follows: the mention is returned, as before, also when an unclosed quote ends the scan.
+    for (const alone of ['Try !craftRecipe now', 'Try !craftRecipe, then !searchForBlock', 'Try !craftRecipe "now', 'Try !craftRecipe `now'])
+        assert.equal(commands.commandStart(alone), 4, alone);
+    assert.equal(commands.truncCommandMessage('Try !craftRecipe, then !searchForBlock'), 'Try !craftRecipe');
+});
+
+test('D1: a list of mentions runs none of them: the first gives its argument error', async () => {
+    for (const [reply, first] of [
+        ['Should I !craftRecipe the planks or !endGoal?', '!craftRecipe'],
+        ['You can !craftRecipe the planks, !savedPlaces it, or !endGoal', '!craftRecipe'],
+        ["I can't !goToPlayer from here; maybe !restart helps", '!goToPlayer'],
+    ]) {
+        assert.equal(commands.containsCommand(reply), first, reply);
+        const out = await turn([reply, 'Sorry.']);
+        assert.match(out.turns[2][1], new RegExp(`^Command ${first} was given 0 args, but requires`), reply);
+        assert.deepEqual([out.inferences, out.used], [2, false], reply);
+    }
+});
+
+test('PT-9: a malformed call is never replaced by another command, and never hides an unquoted !stop', () => {
+    const slip = "!craftRecipe('dark_oak_planks', 1)";
+    assert.equal(commands.commandStart(`Now ${slip}\n!inventory`), 4);
+    assert.equal(commands.commandStart(`Now ${slip}\n!searchForBlock("stone", 64)`), 4);
+    assert.equal(commands.containsCommand(`${slip} \`!stop\``), '!craftRecipe');
+    const stop = `${slip}\n!stop`;
+    assert.deepEqual(commands.parseCommandMessage(stop), { commandName: '!stop', args: [] });
+    assert.equal(commands.commandStart(stop), stop.indexOf('!stop'));
+    assert.equal(commands.commandSlip(stop), null);
+    // The call itself, not the mention before it.
+    assert.equal(commands.commandStart(`Use !craftRecipe: ${slip} !inventory`), 18);
+});
+
+const SLIP_ARGS = 'Not run: the arguments of !craftRecipe could not be read. Write !craftRecipe("recipe_name", 1) with double quotes, no argument names, no trailing comma and no double quote inside an argument.';
+const slipCode = example => `Not run: write the command as plain text, outside code marks and quotes, for example ${example}.`;
+const CRAFT = '!craftRecipe("dark_oak_planks", 1)';
+for (const [message, hint] of [
+    ["!craftRecipe('dark_oak_planks', 1)", SLIP_ARGS],
+    ['On it. !craftRecipe(recipe_name="dark_oak_planks", num=1)', SLIP_ARGS],
+    ['!craftRecipe("dark_oak_planks", 1,)', SLIP_ARGS],
+    ['!craftRecipe(dark_oak_planks, 1)', SLIP_ARGS],
+    ['!craftRecipe("dark "oak" planks", 1)', SLIP_ARGS],
+    ['```js\n' + CRAFT + '\n```', slipCode('!craftRecipe("recipe_name", 1)')],
+    ['``` ' + CRAFT + ' ```', slipCode('!craftRecipe("recipe_name", 1)')],
+    ["~~~\n!craftRecipe('dark (oak)', 1)\n~~~\n", slipCode('!craftRecipe("recipe_name", 1)')],
+    ['Crafting now.\n```\n' + CRAFT + '\n```', slipCode('!craftRecipe("recipe_name", 1)')],
+    ['<tool_call>{"name":"craftRecipe","arguments":"{\\"num\\": 1}"}</tool_call>', slipCode('!craftRecipe("recipe_name", 1)')],
+    ['<tool_call>{"name":"something_else"}</tool_call>', slipCode('!commandName("arg1", 1.2)')],
+    // Not slips: plain calls, unknown names, mentions and examples.
+    [CRAFT, null], ['!inventory', null], ['!stop()', null], ['!craftRecipe', null], ['!craftIt("x")', null], ['Hello!', null],
+    // D2: the docs ask for mentions in backticks, so a wrapped name is an answer, also alone.
+    ['`!stop`', null], ['`!stop()`', null], ['`!inventory`', null], ['```\n!stop\n```', null], ['Say this:\n```\n!stop\n```', null],
+    ['`!craftIt("x")`', null], ['```\n' + CRAFT + '\n!stop()\n```', null], ['Use `' + CRAFT + '`', null],
+    ['```\n' + CRAFT + '\n```\nThat is how it is written.', null],
+    ...mentions.map(message => [message, null]),
+]) {
+    test(`PT-8: commandSlip ${hint ? 'answers' : 'leaves'} ${JSON.stringify(message)}`, () => assert.equal(commands.commandSlip(message), hint));
+}
+
+// A turn of the real handleMessage over scripted replies.
+async function turn(replies, { source = 'owner', max = null } = {}) {
+    const out = { turns: [], shown: [], alerts: [], inferences: 0 };
+    const agent = {
+        name: 'fixture', stop_epoch: 0, bot: { modes: { flushBehaviorLog: () => '' } },
+        async checkTaskDone() {},
+        self_prompter: { isActive: () => false, shouldInterrupt: () => false, handleUserPromptedCmd() {} },
+        history: { add: (from, message) => { out.turns.push([from, message]); }, save() {}, getHistory: () => [] },
+        prompter: { work_config: { chat: 'quiet' }, async promptConvo() { out.inferences++; return replies.shift() ?? ''; } },
+        memory_bank: { getKeys: () => 'pit' },
+        routeResponse: (to, message) => out.shown.push(message),
+        openChat: (message, category) => out.alerts.push([message, category]),
+    };
+    setSettings({ language: 'en', max_commands: -1 });
+    out.used = await Agent.prototype.handleMessage.call(agent, source, 'do it', max);
+    return out;
+}
+
+test('PT-8: a slip goes back to the model whole with the hint, unseen by the owner; the corrected call runs', async () => {
+    const slip = "Sure. !craftRecipe('dark_oak_planks', 1) and more";
+    const out = await turn([slip, '!savedPlaces', 'Your place is the pit.']);
+    assert.deepEqual(out.turns, [['owner', 'do it'], ['fixture', slip], ['system', SLIP_ARGS], ['fixture', '!savedPlaces'],
+        ['system', 'Saved place names: pit'], ['fixture', 'Your place is the pit.']]);
+    assert.deepEqual(out.shown, ['Your place is the pit.']);
+    assert.deepEqual([out.alerts, out.used], [[], true]);
+});
+
+test('PT-8: three replies in a row that did not run end the turn with one alert; a command that ran resets the count', async () => {
+    const bad = ["!craftRecipe('a', 1)", '!craftIt("x")', '!craftRecipe("dark_oak_planks")', '`' + CRAFT + '`'];
+    const ALERT = [["I couldn't get that command right, so I stopped.", 'alert']];
+    const out = await turn([...bad.slice(0, 3), 'never asked']);
+    assert.deepEqual([out.inferences, out.alerts, out.used], [3, ALERT, false]);
+    assert.match(out.turns.at(-1)[1], /given 1 args, but requires 2/);   // the last error stays in history
+    // The same successful query over and over is no failure, and it resets the count.
+    const mixed = await turn([bad[0], bad[1], ...Array(5).fill('!savedPlaces'), bad[2], bad[3], 'Done.']);
+    assert.deepEqual([mixed.inferences, mixed.alerts, mixed.used], [10, [], true]);
+    const later = await turn(['!savedPlaces', ...bad.slice(1), 'never asked']);
+    assert.deepEqual([later.inferences, later.alerts, later.used], [4, ALERT, true]);
+});
+
 function fixture({ logs = 13, planks = 0, change = true, fail = false } = {}) {
     const bot = {
         output: '', interrupt_code: false,
@@ -230,4 +339,16 @@ test('site rejection reaches the model as intact JSON within the native output b
     assert.deepEqual(result.issue, {
         kind: 'obstruction', position: {x: -2433, y: 90, z: -149}, observed: 'grass_block', required: 'air',
     });
+});
+
+test('PT-20: !searchWiki returns at most 4,000 characters and says when it was cut', async t => {
+    const page = text => `<div id="mw-content-text"><div class="mw-parser-output">${text}</div></div>`;
+    let text = 'x'.repeat(9000);
+    t.mock.method(globalThis, 'fetch', async () => new Response(page(text)));
+    const search = () => commands.getCommand('!searchWiki').perform({}, 'Creeper');
+    const cut = await search();
+    assert.equal(cut.length, 4000);
+    assert.match(cut, /^x+\n\[Cut here: the page has 9000 characters\.\]$/);
+    text = 'y'.repeat(4000);
+    assert.equal(await search(), text);
 });

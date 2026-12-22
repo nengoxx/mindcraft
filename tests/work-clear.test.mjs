@@ -147,7 +147,7 @@ test('a markers= box is stated and cleared at once: top-down, nearest first, at 
     try {
         const started = agent.work.startTask('clear the cube', `clear markers=${MARKER}`);
         // REQ-CHAT-1: a markers= box statement is its own part of the result (an `alert` line).
-        assert.deepEqual([started.message, started.statement], ['Task started: "clear the cube" (1 step).',
+        assert.deepEqual([started.message, started.statement], [`Task started: "clear the cube" (clear ${MARKER} markers (x 2..4, y 64..66, z 0..2)).`,
             'Clearing x 2..4, y 64..66, z 0..2: 27 cells inside the marked box; its outer layer stays.']);
         await until(agent, 'done');
     } finally {

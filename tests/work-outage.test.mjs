@@ -77,7 +77,8 @@ function fakeTime({ auto = true } = {}) {
 }
 
 // A provider whose script entries are replies, or 'down:<cause>' for an
-// unreachable model (outcome set, gpt.js's stand-in reply returned).
+// unreachable model, or 'failed:<cause>' for an unusable answer (outcome set,
+// gpt.js's stand-in reply returned).
 function scriptedModel(script = []) {
     const model = {
         kinds: [],
@@ -86,6 +87,10 @@ function scriptedModel(script = []) {
             const next = script.length ? script.shift() : 'ok';
             if (typeof next === 'string' && next.startsWith('down:')) {
                 if (options.outcome) options.outcome.unreachable = next.slice(5);
+                return BRAIN;
+            }
+            if (typeof next === 'string' && next.startsWith('failed:')) {   // PT-7
+                if (options.outcome) options.outcome.failed = next.slice(7);
                 return BRAIN;
             }
             return next;
@@ -138,6 +143,7 @@ test('provider: outcome never reaches the request; unreachable on a connection e
         const outcome = {};
         const text = await model.sendRequest(turns(), 'sys', undefined, { kind: 'decision', outcome });
         assert.equal(outcome.unreachable, cause, `${url} ${reply}`);
+        assert.equal(outcome.failed, reply >= 400 && reply < 500 ? `HTTP ${reply}` : null, `${url} ${reply}`);   // PT-7: a 4xx stays apart from an outage
         assert.equal(text, reply === 200 && url === URL ? 'ok' : BRAIN); // gpt.js unchanged
         assert.equal(seen.length, 1);
         for (const key of ['outcome', 'kind', 'task_id']) assert.equal(key in seen[0], false, key);
@@ -223,6 +229,52 @@ test('promptConvo gives up with no reply after work.model_outage_wait_s, and nev
     const owner = stubAgent(fakeTime(), { model_outage_wait_s: 10 });
     assert.equal(await prompterFor(owner, scriptedModel(Array(10).fill('down:ECONNREFUSED'))).promptConvo(turns()), '');
     assert.equal(owner.model_outage.wait_ended, false);
+});
+
+test('PT-7: an unusable answer is no reply and one alert per cause until a call succeeds; no retry, no outage', async () => {
+    const agent = stubAgent();
+    const categories = [];
+    agent.openChat = (message, category) => { agent.chats.push(message); categories.push(category); };
+    const model = scriptedModel(['failed:HTTP 400', 'failed:HTTP 400', 'failed:cut at max_tokens', 'Hello', 'failed:HTTP 400']);
+    const prompter = prompterFor(agent, model);
+    const line = cause => `My model gave no usable answer (${cause}).`;
+    assert.equal(await prompter.promptConvo(turns()), '');
+    assert.equal(await prompter.promptConvo(turns()), '');
+    assert.deepEqual(agent.chats, [line('HTTP 400')]);
+    assert.equal(await prompter.promptConvo(turns()), '');
+    assert.equal(await prompter.promptConvo(turns()), 'Hello');
+    assert.equal(await prompter.promptConvo(turns()), '');
+    assert.deepEqual(agent.chats, [line('HTTP 400'), line('cut at max_tokens'), line('HTTP 400')]);
+    assert.deepEqual([...new Set(categories)], ['alert']);
+    assert.equal(model.kinds.length, 5);
+    assert.equal(agent.model_outage.isDown(), false);
+});
+
+test('PT-7: nothing is said about an unusable answer once the turn was superseded or stopped', async () => {
+    for (const meanwhile of [agent => { agent.stop_epoch++; }, (agent, prompter) => { prompter.convo_entries++; }]) {
+        const agent = stubAgent();
+        agent.stop_epoch = 0;
+        const model = scriptedModel(['failed:HTTP 400']);
+        const prompter = prompterFor(agent, model);
+        const send = model.sendRequest;
+        model.sendRequest = async (...args) => { meanwhile(agent, prompter); return send(...args); };
+        assert.equal(await prompter.promptConvo(turns()), '');
+        assert.deepEqual(agent.chats, []);
+    }
+});
+
+test('PT-4: a retry after an outage wait sends the history as it is now', async () => {
+    const time = fakeTime();
+    const agent = stubAgent(time);
+    const now = [...turns()];
+    agent.history.getHistory = () => structuredClone(now);
+    time.onSleep = () => now.push({ role: 'system', content: 'Task done.' });
+    const model = scriptedModel(['down:EAI_AGAIN', 'Done, here you are']);
+    const passed = [];
+    const send = model.sendRequest;
+    model.sendRequest = (messages, ...rest) => { passed.push(messages.map(m => m.content)); return send(messages, ...rest); };
+    assert.equal(await prompterFor(agent, model).promptConvo(turns()), 'Done, here you are');
+    assert.deepEqual(passed, [['owner: hello'], ['owner: hello', 'Task done.']]);
 });
 
 test('promptConvo starts no request once the wait has run out, counting the time requests take (R5)', async () => {

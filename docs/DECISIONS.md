@@ -420,3 +420,19 @@ The owner on the main seat's recommendation (ledger `docs/audits/i1_audit.md`): 
   bot day to day and compares backend models (a new one is due). S3 starts on his word.
 - **Step 3's held crafting table (ISSUES "Step 3 trials"):** fine as it is. When she already holds the item asked
   for, she can give him that one; no change.
+
+## 2026-12-22 — The pre-test audit's fixes
+
+The owner's answers on the audit (ledger `docs/audits/pretest_audit.md`):
+- **Fix now:** the recommended batch, after an independent review of the issues ("review the issues with Sol, but [...]
+  definitely want to fix whatever it is that could be an issue").
+- **No live work for now:** "I just want to clean up the issues in this project for now, so no need to overextend." The
+  trials, the staging rights and the comparison wait for his word.
+- **The model to test** is Qwen4, the IQ3 RCO quant, on the owner's other inference server; "that is pretty much the
+  baseline".
+- **A finished task's goods** stay an hour ("could be an hour just in case, but that's it. [...] if an hour is not
+  enough, probably the item is not that useful anyways"). The main seat's reading: the hour alone decides, so a new task
+  no longer ends the protection. Supersedes "30 minutes or until the next task" (2026-11-13).
+- **Called away during a task:** "depends on the task [...] if she's building something far away and I call her off [...]
+  there's no point to immediately go back. Like, obviously use common sense for that." The main seat's reading: near her
+  work she carries on; called far from it, she pauses the task, says so and stays until he says to continue.

@@ -55,4 +55,12 @@ test('leader exit retains receipt until surviving owned group is stopped',async(
  }finally{await killFixture(child);fs.rmSync(receipt,{force:true});}
 });
 
+test('component log lines carry the time, whole lines only, also across split chunks and characters',()=>{
+ const lines=[],stream=p.timedLines(line=>lines.push(line),()=>new Date(0)),T='1970-01-01T00:00:00.000Z';
+ const bytes=Buffer.from('first\nsecond é\n\nlast');const cut=bytes.indexOf(0xc3)+1;
+ stream.push(bytes.subarray(0,cut));assert.deepEqual(lines,[`${T} first\n`]);
+ stream.push(bytes.subarray(cut));stream.end();stream.end();
+ assert.deepEqual(lines,[`${T} first\n`,`${T} second é\n`,`${T} \n`,`${T} last\n`]);
+});
+
 test.after(()=>fs.rmSync(runtime,{recursive:true,force:true}));

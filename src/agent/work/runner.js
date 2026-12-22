@@ -67,7 +67,7 @@ export class Runner {
 
     ctx() {
         return { bot: this.bot, agent: this.agent, config: this.config, anchor: this.work.record?.anchor ?? null, call: (label, fn) => this.call(label, fn),
-            checkpoint: () => this.work.write() };
+            checkpoint: () => this.work.write(), handedOver: (item, count) => this.work.goodsGiven(item, count) };
     }
 
     signature() {
@@ -216,6 +216,7 @@ export class Runner {
                     step.status = 'done';
                     step.attempts = 0;
                     step.result = clipResult(work.stepResult(step));
+                    if (step.skill === 'obtain') work.goodsObtained(step.args.item, step.args.count);
                     record.cursor++;
                     work.resetStallClock();
                     work.log(`step ${step.n} done: ${step.result}`);
@@ -310,7 +311,7 @@ export class Runner {
         if (!bot.inventory.selectedItem && bot.inventory.emptySlotCount() >= config.min_free_slots) return {};
         const p = step.progress;
         p.junk_drops = p.junk_drops || 0;
-        const plan = () => planRemoval(bot, config.inventory, { needed: this.work.neededItems(), minFree: config.min_free_slots });
+        const plan = () => planRemoval(bot, config.inventory, { needed: this.work.neededItems(), floors: this.work.keptGoods(), minFree: config.min_free_slots });
         // DECISIONS 2026-11-12 (S2e trials F3): the list decides, never the
         // model. A bag left with nothing the list may remove says so; the
         // blocked report adds what the model should do (report.js INVENTORY_FULL).

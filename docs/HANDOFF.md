@@ -1,5 +1,19 @@
 # Handoff
 
+## 2026-12-22 — the pre-test fixes are in; nothing was run live
+
+- Sixteen findings of `docs/audits/pretest_audit.md` are fixed and reviewed (the "fix slice" run there has the residuals).
+  Records: `runtime/diagnostics/i1-build/pretest-fix/`. Rulings: DECISIONS 2026-12-22.
+- **She is offline** since 2026-11-14 21:57. The owner wants no live work for now; "Live state" and "In the world"
+  below are from before that.
+- **The private profile is ready for the new model** (Qwen4, IQ3 RCO, the other inference server): model, URL, twelve
+  examples, the summary prompt, no wait between decisions. The old files stand beside it as `*.bak-pre-qwen4-20261222`; the old
+  model's memory was moved aside in `runtime/bots/amaia/`. These prompt changes are untested on the model.
+- **Next, on his word:** `operator/mindcraft.sh start`, check `last_profile.json`, then the test cards 11 to 14. Then
+  the comparison: both models on this code, from one written start state, the same day (PT-3; staging needs op, PT-14;
+  criteria per trial: `runtime/diagnostics/i1-build/step3/trials-report.md`).
+  To swap models follow PLAN §7 "Swapping the model".
+
 ## 2026-11-14 (evening) — paused before S3: the reliability steps are done
 
 - **Paused on the owner's word** (DECISIONS 2026-11-14 "Step 3 staged by the agent; a pause after it"): he uses the
@@ -8,12 +22,9 @@
   S3"): step 1 (`38d9c30`, merge `86b9b59`); step 2, the audit (ledger `docs/audits/i1_audit.md`: I1-1, 2, 4, 5,
   6, 8–17 fixed in "Reliability 2", `6516904`, merge `90cd720`; I1-3 and I1-7 deferred; I1-18 wontfix); step 3,
   the uncoached trials (ISSUES "Step 3 trials": 15 of 24 runs passed).
-- **Next, on his word:** his rulings on the step 3 findings (ISSUES "Step 3 trials", the table; the most serious:
-  saved places are not looked up and do not survive a restart; a tool made for him dropped as junk), best made
+- **Next, on his word:** his rulings on the step 3 findings (ISSUES "Step 3 trials", the table; the lost
+  saved places and the dropped tool are fixed since 2026-12-22), best made
   with his model comparison in hand; then S3 (PLAN §3 "S3", built from its section).
-- **To compare models:** rerun the step 3 set (the per-trial criteria in
-  `runtime/diagnostics/i1-build/step3/trials-report.md`) on the new backend and compare success, calls and
-  latency with the table in ISSUES. A model change goes through the private profile (`live.mjs settings` / `set`).
 - **Live state:** the operator runs since 2026-11-14 17:39 (a full start after a power cut; bot log
   `runtime/logs/mindcraft-2026-11-14T16-39-51-308Z.log`); her memory and saved places are empty since then. Private
   profile unchanged (`work.combat.ranged` the four skeletons, `travel_speed` 2, `work.inventory` gear best / cap
@@ -48,6 +59,12 @@
      bed" line, or a bed left in the world.
   10. *A clear box in a cave* (Reliability 2; step 3 passed two in a cave, one mostly air already). Mark a small box underground and ask her to
      clear it. Expect: it completes. Report: it stops part way, and what she said.
+  11. *Called away* (pre-test fixes). While she gathers more than 32 blocks off, "come here". Expect: she comes, says once that the
+     task is paused, and stays; "go on" sends her back. Report: she walks off by herself, or pauses while bringing you things.
+  12. *Goods kept an hour*. Have her make a tool and gather blocks in one task, then give her another task. Expect: she still has
+     them. Report: anything of yours dropped within the hour.
+  13. *Saved places*. "Remember this as the pit", restart her, "go to pit". Expect: she goes. Report: she does not know it.
+  14. *Replies*. Expect: no command text in chat, no "My brain disconnected". Report: the line, and what you had asked.
 - Open questions: U1 (keep "yes, chests too" in the clear's leftovers question); the death line naming its cause (a
   taste call); the operator as its own user service, with a retry after a server restart (ISSUES "Operator: the proxy
   after a server restart"); memory across full restarts (a full start begins with empty memory, `load_memory:

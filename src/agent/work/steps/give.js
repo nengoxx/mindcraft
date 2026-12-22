@@ -11,6 +11,8 @@ import * as world from '../../library/world.js';
 // happened, and is never tossed again by itself; !taskResume re-gives only the
 // outstanding count from what is still in the inventory. A crash between toss
 // and pickup blocks "not confirmed picked up" (inv_start is checkpointed).
+// It needs no free slot: giving frees them, and a full bag of protected goods
+// would otherwise block the hand-over (PT-1).
 
 export const GIVE_CONFIRM_S = 30;
 
@@ -26,7 +28,6 @@ export default {
         item: { type: 'item', required: true },
         count: { type: 'count', required: true },
     },
-    needsFreeSlots: true,
 
     measure(ctx, step) {
         const given = step.progress?.confirmed ?? 0;
@@ -99,6 +100,7 @@ export default {
         }
         const got = credit();
         p.confirmed += got;
+        if (got) ctx.handedOver(item, got);
         const tossed = start - inventory(ctx, item) + own;
         if (p.confirmed >= count) return { done: true };
         if (tossed > got) {

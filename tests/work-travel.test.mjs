@@ -296,6 +296,21 @@ test('REQ-TRV-1: resume_max 0 is today\'s behaviour: the AUTO MESSAGE, no restar
     assert.equal(w.starts, 1);
 });
 
+test('A-17: a failed AUTO MESSAGE or blocked report is logged and never ends the process', async t => {
+    const errors = t.mock.method(console, 'error', () => {});
+    const logged = text => errors.mock.calls.some(call => call.arguments[0].startsWith(text));
+    const { agent, bot } = setup({ drive: true, work: { travel: { resume_max: 0 } } });
+    const w = walker(bot);
+    const typed = typedWalk(agent);
+    await F.until(() => w.starts === 1);
+    agent.handleMessage = async () => { throw new Error('model down'); };
+    zombie(bot);
+    await typed;
+    await F.until(() => logged('Error handling the interruption message'), { timeout: 4000 });
+    agent.work.startTask('sticks', `give player=${F.OWNER} item=stick count=3`);
+    await F.until(() => logged('[work] could not hand the blocked report over'), { timeout: 4000 });
+});
+
 test('REQ-TRV-2: the cap: at resume_max restarts one alert line, into history, no model call, no reply', async () => {
     const { agent, bot } = setup({ modes: {}, work: { travel: { resume_max: 2 } } });
     const w = walker(bot);
@@ -343,6 +358,152 @@ test('REQ-TRV-1: an active task stays the pending resume (ours) throughout; the 
     await typed;
     await F.until(() => agent.work.record.status === 'done', { timeout: 6000 });
     assert.equal(agent.modelCalls, 0);
+});
+
+// PT-18 (DECISIONS 2026-12-22): called off to somewhere far, the task waits for his word.
+const PAUSED = 'I\'ve paused "2 oak logs"; tell me to continue when you want me back at it.';
+async function calledOff({ to = 60, work = {}, walk } = {}) {
+    const world = flat(80);
+    F.tree(world, 5, 64, 3, 4);
+    F.tree(world, 8, 64, 3, 4);
+    const { agent, bot } = setup({ world, modes: {}, work, drive: true, replies: walk ? ['!goToCoordinates(60, 64, 0, 1)', ''] : [] });
+    let first = true;
+    bot.hooks.collect = async () => {
+        if (!first) return;
+        first = false;
+        await F.until(() => bot.interrupt_code, { timeout: 60000 });
+    };
+    const w = walker(bot, { toX: to });
+    agent.work.startTask('2 oak logs', 'obtain item=oak_log count=2');
+    await F.until(() => bot.calls.some(c => c[0] === 'collect'));
+    const turn = walk ? walk(agent) : F.ownerSays(agent, `!goToCoordinates(${to}, 64, 0, 1)`);
+    await F.until(() => w.starts === 1);
+    return { agent, bot, w, turn };
+}
+const taskPaused = async agent => {
+    await F.until(() => agent.chats.includes(PAUSED));
+    await F.sleep(150);   // longer than the idle resume
+    assert.deepEqual([agent.work.record.status, agent.work.record.reason], ['paused', 'called away']);
+    assert.equal(agent.chats.filter(c => c === PAUSED).length, 1);
+    assert.ok(agent.turns.some(t => t.content === PAUSED), 'also in history');
+    assert.equal(agent.bot.count('oak_log'), 0, 'she did not go back to work');
+};
+
+for (const [how, options] of [
+    ['typed', {}],
+    ['typed, with no kept walk (resume_max 0)', { work: { travel: { resume_max: 0 } } }],
+    ['started by the model in his turn', { walk: agent => F.ownerSays(agent, 'come over to 60 64 0') }],
+])
+    test(`PT-18: a far walk he asks for pauses the active task and says so: ${how}`, async () => {
+        const { agent, w, turn } = await calledOff(options);
+        assert.equal(agent.work.record.status, 'active', 'not before she is there');
+        w.release();
+        await turn;
+        await taskPaused(agent);
+        await F.ownerSays(agent, '!taskResume');
+        await F.until(() => agent.work.record.status === 'done', { timeout: 6000 });
+    });
+
+test('PT-18: the whole kept walk counts: a cut and its restart, then the pause', async () => {
+    const { agent, w, turn } = await calledOff();
+    await cutAndEnd(agent);
+    await F.until(() => w.starts === 2);
+    assert.equal(agent.work.record.status, 'active');
+    w.release();
+    await turn;
+    await taskPaused(agent);
+});
+
+test('PT-18: no pause: near the work, radius 0, a walk of her own, a stopped walk, a search', async () => {
+    const goesOn = async ({ agent, w, turn }, why) => {
+        w.release();
+        await turn;
+        await F.until(() => agent.work.record.status === 'done', { timeout: 6000 });
+        assert.equal(agent.chats.includes(PAUSED), false, why);
+    };
+    await goesOn(await calledOff({ to: 30 }), 'within 32 of the work');
+    await goesOn(await calledOff({ work: { travel: { away_radius: 0 } } }), 'off');
+    await goesOn(await calledOff({ walk: agent => agent.handleMessage('system', 'Look around.') }), 'her own');
+    const cut = await calledOff();
+    await F.ownerSays(cut.agent, '!stop');
+    await cut.turn;
+    assert.equal(cut.agent.chats.includes(PAUSED), false, 'stopped on the way');
+    // A search looks for the task's own block, however far.
+    const { agent } = setup({ modes: {} });
+    agent.work.record = F.modules.record.newRecord({ objective: 'x', steps: [], anchor: null });
+    agent.work.turnVoice = () => 'owner';
+    assert.equal(agent.work.travel.calledAway('action:searchForBlock'), null);
+    assert.equal(typeof agent.work.travel.calledAway('action:goToPlayer'), 'function');
+    assert.equal(agent.work.travel.calledAway('action:followPlayer'), null);
+});
+
+// Fix wave 1 (D6, D7): the pause's conditions, one walk of his at a time, from `from` to `to`.
+test('D6, D7: a pause only for a walk that ended, farther from the work than it began, and never for a give', () => {
+    const OBTAIN = { skill: 'obtain', args: { item: 'oak_log', count: 2 } };
+    const CLEAR = { skill: 'clear', args: { box: { x1: -20, y1: 64, z1: 0, x2: 0, y2: 66, z2: 2 } } };
+    const GO_TO = { skill: 'go_to', args: { target: { x: 100, y: 64, z: 0 } } };
+    const work = { x: 0, y: 64, z: 0, dim: 'overworld' };
+    const cases = [
+        ['obtain, no work_pos: from where the walk began', OBTAIN, 0, 40, {}, true],
+        ['the same, 32 blocks', OBTAIN, 0, 32, {}, false],
+        ['obtain: from its work_pos', OBTAIN, 40, 60, { work_pos: work }, true],
+        ['she did not move, 40 from it', OBTAIN, 40.5, 40.5, { work_pos: work }, false],
+        ['she came nearer', OBTAIN, 60, 40, { work_pos: work }, false],
+        ['obtain near its work_pos, a long walk', OBTAIN, -50, 20, { work_pos: work }, false],
+        ['clear: his second call, 45 out already', CLEAR, 45, 60, {}, true],
+        ['clear: near the box\'s nearest point', CLEAR, -60, 30, {}, false],
+        ['clear: away from its near side', CLEAR, -20, 40, {}, true],
+        ['give', { skill: 'give', args: { player: F.OWNER, item: 'stick', count: 1 } }, 0, 60, {}, false],
+        ['go_to: called back off it', GO_TO, 50, 0, {}, true],
+        ['go_to: toward its target (or him, target=owner)', GO_TO, 0, 95, {}, false],
+        ['another dimension', OBTAIN, 0, 5, { during: agent => { agent.bot.game.dimension = 'the_nether'; } }, true],
+        ['interrupted', OBTAIN, 0, 60, { interrupted: true }, false],
+        ['another task by then', OBTAIN, 0, 60, { during: agent => { agent.work.record = F.modules.record.newRecord({ objective: 'x', steps: [OBTAIN], anchor: null, now: 5 }); } }, false],
+        ['paused meanwhile', OBTAIN, 0, 60, { during: agent => agent.work.pause('command') }, false, 'command'],
+    ];
+    for (const [why, step, from, to, { work_pos = null, interrupted = false, during } = {}, pauses, reason = null] of cases) {
+        const { agent, bot } = setup({ modes: {}, position: [from, 64, 0] });
+        const record = agent.work.record = F.modules.record.newRecord({ objective: 'x', steps: [step], anchor: null });
+        record.plan[0].work_pos = work_pos;
+        agent.work.turnVoice = () => 'owner';
+        const ended = agent.work.travel.calledAway('action:goToPlayer');
+        during?.(agent);
+        bot.entity.position = at(to, 64, 0);
+        ended({ interrupted });
+        assert.equal(agent.work.record.reason, pauses ? 'called away' : reason, why);
+    }
+});
+
+test('D7: he calls her off twice: the cut first walk pauses nothing, the second does, once', async () => {
+    const { agent, bot, w, turn } = await calledOff();
+    bot.entity.position = at(45, 64, 0);
+    const again = F.ownerSays(agent, '!goToCoordinates(60, 64, 0, 1)');
+    await turn;
+    await F.until(() => w.starts === 2);
+    assert.equal(agent.work.record.status, 'active', 'the first walk was cut');
+    w.release();
+    await again;
+    await taskPaused(agent);
+});
+
+test('D6: called over during a give, she hands the goods over', async () => {
+    const { agent, bot } = setup({ world: flat(80), modes: {}, drive: true });
+    bot.give('stick', 3);
+    F.player(bot, F.OWNER, [60, 64, 0]);
+    bot.hooks.toss = (name, count, entity) => setTimeout(() => bot.collect(F.OWNER, entity), 5);
+    let first = true;
+    bot.hooks.goto = async () => {
+        if (!first) return;
+        first = false;
+        await F.until(() => bot.interrupt_code, { timeout: 60000 });
+    };
+    agent.work.startTask('2 oak logs', `give player=${F.OWNER} item=stick count=3`);
+    await F.until(() => !first);
+    await F.ownerSays(agent, `!goToPlayer("${F.OWNER}", 3)`);
+    await F.until(() => agent.work.record.status !== 'active', { timeout: 6000 });
+    assert.equal(agent.work.record.status, 'done', agent.work.record.reason);
+    assert.equal(agent.chats.includes(PAUSED), false);
+    assert.equal(bot.count('stick'), 0);
 });
 
 test('REQ-TRV-1: a pending follow resumes after the kept walk', async () => {
@@ -552,7 +713,7 @@ test('fix wave 1, S3: with safe_quiet_s 0 a hostile near at the look still holds
 
 test('Q3: !goToRememberedPlace is kept: a fight cut restarts it, no model call, no AUTO MESSAGE', async () => {
     const { agent, bot } = setup({ drive: true });
-    agent.memory_bank = { recallPlace: name => (name === 'home' ? [20, 64, 0] : null) };
+    agent.memory_bank = { recallPlace: name => (name === 'home' ? { name: 'home', x: 20, y: 64, z: 0, dimension: 'overworld' } : undefined), getKeys: () => 'home' };
     const w = walker(bot);
     const typed = F.ownerSays(agent, '!goToRememberedPlace("home")');
     await F.until(() => w.starts === 1);
@@ -565,6 +726,37 @@ test('Q3: !goToRememberedPlace is kept: a fight cut restarts it, no model call, 
     await typed;
     assert.deepEqual(autoMessages(agent), []);
     assert.match(reached(agent)[0], /Resumed after 1 interruption\.$/);
+});
+
+test('PT-10: !goToRememberedPlace names the place on arrival, what is saved on a miss, and never walks to another dimension', async () => {
+    const { agent, bot } = setup({ modes: {} });
+    const places = { pit: { name: 'pit', x: 20, y: 64, z: 0, dimension: 'overworld' }, base: { name: 'base', x: 20, y: 64, z: 0, dimension: 'the_nether' } };
+    agent.memory_bank = { recallPlace: name => places[name], getKeys: () => Object.keys(places).join(', ') };
+    const w = walker(bot);
+    w.release();
+    const run = name => F.modules.commands.executeCommand(agent, `!goToRememberedPlace("${name}")`);
+    assert.match(await run('pit'), /You are at "pit"\./);
+    assert.equal(w.starts, 1);
+    assert.match(await run('meadow'), /No location named "meadow" saved\. Saved: pit, base\./);
+    assert.match(await run('base'), /"base" is in the_nether and you are in overworld, so you did not walk\./);
+    assert.equal(w.starts, 1);
+    // Not there: no arrival line.
+    bot.hooks.goto = async () => { throw new Error('No path'); };
+    bot.entity.position = new F.Vec3(0.5, 64, 0.5);
+    assert.doesNotMatch(await run('pit') ?? '', /You are at/);
+});
+
+test('PT-10: !rememberHere saves the dimension; !stats lists the saved places, and says nothing when there are none', async () => {
+    const { MemoryBank } = await import('../src/agent/memory_bank.js');
+    const { agent, bot } = setup({ modes: {} });
+    agent.memory_bank = new MemoryBank(agent.name);
+    bot.world.getBiome = () => 0;
+    bot.time = { timeOfDay: 1000, isDay: true, day: 1 };
+    const run = command => F.modules.commands.executeCommand(agent, command);
+    assert.doesNotMatch(await run('!stats'), /Saved places/);
+    assert.equal(await run('!rememberHere("The Pit")'), 'Location saved as "The Pit".');
+    assert.match(await run('!stats'), /^- Saved places: The Pit$/m);
+    assert.deepEqual(new MemoryBank(agent.name).recallPlace('pit'), { name: 'The Pit', x: 0.5, y: 64, z: 0.5, dimension: bot.game.dimension });
 });
 
 // --- REQ-TRV-3: the stuck fallback --------------------------------------------------------------
@@ -810,9 +1002,9 @@ test('§7: work.travel.resume_max defaults to 20, merges, and a bad value keeps 
 
 test('§14 (DECISIONS 2026-11-14): the safety keys default to health above 10, no hostile within 16 for 5 s, within 60 s; they merge, a bad value keeps the default', () => {
     const { loadWorkConfig } = F.modules.config;
-    assert.deepEqual(loadWorkConfig({}).travel, { resume_max: 20, safe_health: 10, safe_radius: 16, safe_quiet_s: 5, safe_wait_s: 60 });
-    assert.deepEqual(loadWorkConfig({ travel: { safe_quiet_s: 0 } }).travel, { resume_max: 20, safe_health: 10, safe_radius: 16, safe_quiet_s: 0, safe_wait_s: 60 });
-    for (const [key, bad] of [['safe_health', -1], ['safe_radius', 0], ['safe_quiet_s', 1.5], ['safe_wait_s', 0], ['safe_wait_s', '60']])
+    assert.deepEqual(loadWorkConfig({}).travel, { resume_max: 20, safe_health: 10, safe_radius: 16, safe_quiet_s: 5, safe_wait_s: 60, away_radius: 32 });
+    assert.deepEqual(loadWorkConfig({ travel: { safe_quiet_s: 0 } }).travel, { resume_max: 20, safe_health: 10, safe_radius: 16, safe_quiet_s: 0, safe_wait_s: 60, away_radius: 32 });
+    for (const [key, bad] of [['safe_health', -1], ['safe_radius', 0], ['safe_quiet_s', 1.5], ['safe_wait_s', 0], ['safe_wait_s', '60'], ['away_radius', -1], ['away_radius', 1.5]])
         assert.equal(loadWorkConfig({ travel: { [key]: bad } }).travel[key], loadWorkConfig({}).travel[key], `${key} ${JSON.stringify(bad)}`);
 });
 

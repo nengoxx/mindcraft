@@ -488,8 +488,8 @@ test('REQ-TRV-6 (build r1 M4b): a drop cut after something left the bag keeps it
     assert.equal(agent.work.record.plan[0].progress.junk_drops, 1, 'the cut drop keeps its attempt');
 });
 
-test('REQ-TRV-6: only a step that needs free slots climbs: obtain and give do, the drop-only clear step does not', async () => {
-    for (const [skill, climbs] of [['obtain', true], ['give', true], ['clear', false]]) {
+test('REQ-TRV-6: only a step that needs free slots climbs: obtain does, the drop-only clear step and a give (PT-1) do not', async () => {
+    for (const [skill, climbs] of [['obtain', true], ['give', false], ['clear', false]]) {
         const bot = F.makeBot({ world: pitWorld(7), position: [0.5, 64, 0.5] });
         bot.inventory.slots.splice(0, 46, ...fullBot().inventory.slots);
         const agent = F.makeAgent({ bot, name: `climbs-${skill}` });

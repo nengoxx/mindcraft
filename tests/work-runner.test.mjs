@@ -252,6 +252,16 @@ test('owner chat during a run: a non-resumable chat action interrupts the runner
     assert.equal(bot.count('oak_log'), 3);
 });
 
+// Fix wave 1 (question a): the task a follow replaced says so once, in both places that see it.
+async function followed(agent, objective) {
+    const line = `I've paused "${objective}"; tell me to continue when you want me back at it.`;
+    await F.until(() => agent.chats.includes(line));
+    agent.work.tick();
+    await F.sleep(60);
+    assert.equal(agent.chats.filter(c => c === line).length, 1);
+    assert.ok(agent.turns.some(t => t.content === line), 'also in history');
+}
+
 test('owner chat: followPlayer, a resumable action, pauses the task as replaced', async () => {
     const agent = setup({ world: forest(), ownerAt: [-10, 64, 0] });
     agent.bot.hooks.collect = () => untilInterrupted(agent.bot);
@@ -262,6 +272,7 @@ test('owner chat: followPlayer, a resumable action, pauses the task as replaced'
     await F.until(() => agent.work.record.status !== 'active');
     assert.deepEqual([agent.work.record.status, agent.work.record.reason], ['paused', 'replaced: action:followPlayer']);
     await F.until(() => agent.actions.currentActionLabel === 'action:followPlayer' && agent.actions.resume_name === 'action:followPlayer');
+    await followed(agent, '3 oak logs');
     await agent.actions.stop();
     await following;
 });
@@ -313,6 +324,77 @@ test('a blocked step costs one model call, posted after the run', async () => {
     assert.equal(agent.modelCalls, 1);
     assert.match(agent.turns.find(t => t.source === 'system' && /is blocked at step 1\/1/.test(t.content)).content,
         /none reachable: no oak_log within 64 blocks/);
+});
+
+const WIDER = 'Look farther yourself: !searchForBlock("oak_log", 256), then !taskResume. If that finds none, tell the owner briefly.';
+
+test('PT-11: the first "none reachable" asks the model for the wider search and names the block she collects; from the second on, the owner', async () => {
+    const agent = setup();
+    const reports = () => agent.turns.filter(t => t.source === 'system' && /^Task .* is blocked at/.test(t.content)).map(t => t.content);
+    agent.work.startTask('planks', 'obtain item=oak_planks count=4');   // she collects the log, not the planks
+    await F.until(() => reports().length === 1);
+    assert.ok(reports()[0].endsWith(WIDER), reports()[0]);
+    assert.doesNotMatch(reports()[0], /Tell the owner briefly, then/);
+    agent.work.resumeTask();
+    await F.until(() => reports().length === 2);
+    assert.match(reports()[1], /none reachable: no oak_log .* Tell the owner briefly, then use !taskRevise/);
+    // Any other block keeps today's text from the first one on.
+    agent.work.startTask('sticks', `give player=${F.OWNER} item=stick count=3`);
+    await F.until(() => reports().length === 3);
+    assert.match(reports()[2], /have 0 stick, 3 still to give .* Tell the owner briefly, then use !taskRevise/);
+});
+
+test('PT-6: resumed after "none reachable" she gathers where she stands; after any other block she walks back', async () => {
+    for (const [reason, back] of [['none reachable: no oak_log within 64 blocks that is safe to break', false], ['inventory full: 3 free slots, 4 needed', true]]) {
+        const world = new F.World();
+        F.tree(world, 60, 64, 0, 4);
+        const agent = setup({ world, drive: false, inventory: { oak_log: 0 } });
+        const { bot, work } = agent;
+        work.startTask('2 oak logs', 'obtain item=oak_log count=2');
+        work.record.plan[0].work_pos = { x: 0, y: 64, z: 0, dim: bot.game.dimension };
+        work.blockStep(work.record.plan[0], reason);
+        bot.entity.position = new F.Vec3(57, 64, 0);   // where the wider search took her
+        const walks = [];
+        bot.hooks.goto = goal => { walks.push(goal.x); };
+        work.resumeTask();
+        await done(agent);
+        assert.equal(walks.includes(0), back, reason);
+        if (!back) assert.ok(work.record.plan[0].work_pos.x > 50, 'the work position is the new spot');
+    }
+});
+
+test('PT-1: a give runs with a full bag of protected goods', async () => {
+    const agent = setup({ inventory: { stick: 5 }, ownerAt: [3, 64, 0] });
+    while (agent.bot.inventory.emptySlotCount() > 0) agent.bot.give('oak_planks', 64);
+    agent.bot.hooks.toss = (name, count, entity) => setTimeout(() => agent.bot.collect(F.OWNER, entity), 5);
+    agent.work.startTask('sticks', `give player=${F.OWNER} item=stick count=5`);
+    await done(agent);
+    assert.equal(agent.bot.count('stick'), 0);
+});
+
+test('PT-1: her steps keep the goods record: obtain sets the held total, a give lowers it by what he picked up', async () => {
+    const agent = setup({ inventory: { stick: 8, oak_planks: 4 }, ownerAt: [3, 64, 0] });
+    const { bot, work } = agent;
+    let picks = 3;
+    bot.hooks.toss = (name, count, entity) => setTimeout(() => { bot.collect(F.OWNER, entity); }, 5);
+    work.startTask('sticks', `obtain item=stick count=6; obtain item=stick count=4; obtain item=oak_planks count=4; give player=${F.OWNER} item=stick count=${picks}`);
+    await done(agent);
+    const goods = F.readRecord(agent).goods;
+    assert.deepEqual(goods.map(g => [g.item, g.count]), [['stick', 3], ['oak_planks', 4]], 'max(6, 4) less 3');
+    assert.ok(goods.every(g => Number.isFinite(g.at)), 'stamped at the end');
+    work.startTask('the rest', `give player=${F.OWNER} item=stick count=5`);
+    await done(agent);
+    assert.deepEqual(work.record.goods.map(g => g.item), ['oak_planks'], 'an entry at 0 goes');
+});
+
+test('PT-19: the start and done lines say what the steps do, at most three', async () => {
+    const agent = setup({ inventory: { stick: 64 } });
+    const say = steps => agent.work.startTask('some wood', steps).message;
+    assert.equal(say('obtain item=stick count=12'), 'Task started: "some wood" (obtain stick x12).');
+    agent.work.pause('command');
+    assert.equal(say('obtain item=stick count=1; obtain item=stick count=2; obtain item=stick count=3; obtain item=stick count=4'),
+        'Task started: "some wood" (obtain stick x1; obtain stick x2; obtain stick x3; …).');
+    assert.match(commands.getCommand('!taskStart').description, /count is how many she holds in the end, what she already has included/);
 });
 
 test('go_to and give steps reach their facts', async () => {
@@ -527,6 +609,7 @@ test('the self-heal timer catches a replacing resumable action while no run exec
     assert.equal(agent.work.record.status, 'active');
     agent.work.tick();
     assert.deepEqual([agent.work.record.status, agent.work.record.reason], ['paused', 'replaced: action:followPlayer']);
+    await followed(agent, 'walk');
     await agent.actions.stop();
     await follow;
 });

@@ -238,7 +238,18 @@ export class Prompter {
             return false;
         }
         this.agent.model_outage?.up();
+        if (!outcome.failed) this.failures_told?.clear();   // a call succeeded (tellFailure)
         return true;
+    }
+
+    // Fork carry (PT-7): the model answered, but with nothing usable (a reply
+    // cut at max_tokens, a 4xx): one alert per cause until a call succeeds.
+    tellFailure(cause) {
+        this.failures_told ??= new Set();
+        console.warn(`Decision failed: ${cause}`);
+        if (this.failures_told.has(cause)) return;
+        this.failures_told.add(cause);
+        this.agent.openChat(`My model gave no usable answer (${cause}).`, 'alert');
     }
 
     // REQ-RES-18: the recovery probe of an outage-paused goal, one short request
@@ -346,8 +357,15 @@ export class Prompter {
                         if (turn.self_prompt) this.agent.model_outage.wait_ended = true;
                         return '';
                     }
+                    // PT-4: the retry sends the conversation as it is now.
+                    messages = this.agent.history?.getHistory?.() ?? messages;
                     i--;
                     continue;
+                }
+                // Fork carry (PT-7): never the stand-in reply as her answer, and no retry (I1-15).
+                if (options.outcome.failed) {
+                    if (!superseded()) this.tellFailure(options.outcome.failed);
+                    return '';
                 }
                 if (typeof generation !== 'string') {
                     console.error('Error: Generated response is not a string', generation);

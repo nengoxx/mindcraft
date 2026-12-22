@@ -41,11 +41,15 @@ export function wordOverlapScore(text1, text2) {
 // - system messages are treated as user messages and prefixed with SYSTEM:
 // - combines repeated messages from users
 // - separates repeat assistant messages with filler user messages
+// Fork carry (PT-4): it works on copies and never changes its input. Merging in
+// place repeated a turn at the next pass over the same turns (a second format,
+// an outage retry, a shorter-context retry).
 export function strictFormat(turns) {
     let prev_role = null;
     let messages = [];
-    let filler = {role: 'user', content: '_'};
-    for (let msg of turns) {
+    const filler = () => ({role: 'user', content: '_'});
+    for (let turn of turns) {
+        const msg = {...turn};
         if (typeof msg.content === 'string')  {
             msg.content = msg.content.trim();
         }
@@ -55,7 +59,7 @@ export function strictFormat(turns) {
         }
         if (msg.role === prev_role && msg.role === 'assistant') {
             // insert empty user message to separate assistant messages
-            messages.push(filler);
+            messages.push(filler());
             messages.push(msg);
         }
         else if (msg.role === prev_role) {
@@ -69,10 +73,10 @@ export function strictFormat(turns) {
         
     }
     if (messages.length > 0 && messages[0].role !== 'user') {
-        messages.unshift(filler); // anthropic requires user message to start
+        messages.unshift(filler()); // anthropic requires user message to start
     }
     if (messages.length === 0) {
-        messages.push(filler);
+        messages.push(filler());
     }
     return messages;
 }

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import net from 'node:net';
+import { StringDecoder } from 'node:string_decoder';
 
 export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function portOpen(port, host = '127.0.0.1') {
@@ -11,6 +12,26 @@ export async function portOpen(port, host = '127.0.0.1') {
         socket.once('error', () => finish(false));
         socket.once('timeout', () => finish(false));
     });
+}
+
+// PT-13: one output stream of a component as whole lines, each written with an
+// ISO time in front. A partial line waits for its rest; `end` writes what is left.
+export function timedLines(write, now = () => new Date()) {
+    const decoder = new StringDecoder('utf8');
+    let rest = '';
+    const emit = line => write(`${now().toISOString()} ${line}\n`);
+    return {
+        push(bytes) {
+            const lines = (rest + decoder.write(bytes)).split('\n');
+            rest = lines.pop();
+            lines.forEach(emit);
+        },
+        end() {
+            rest += decoder.end();
+            if (rest) emit(rest);
+            rest = '';
+        },
+    };
 }
 
 export function identity(pid) {

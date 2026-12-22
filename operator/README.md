@@ -37,6 +37,7 @@ receipts, bot memory/history/generated code/profile snapshots and logs. Root
 `bots/execTemplate.js` and `bots/lintTemplate.js` remain source templates. Keep cwd
 at the repository root; changing it is not a supported storage migration.
 No previous memory is imported automatically. An ended task must stay ended.
+On Linux each line of a component's log file (`runtime/logs/`) starts with its time.
 
 ## Linux
 
@@ -102,12 +103,13 @@ task/action. Protection can still move/dig/place after task stop; operator Stop
 disconnects the app and proxy. Generated JavaScript is authorized only when local
 configuration enables it; its timeout is cooperative, not an OS sandbox.
 
-Live-test helper (`node operator/live.mjs state|listen|say "<text>"|settings <out.json>|set <file>|restart`)
+Live-test helper (`node operator/live.mjs state|listen|say "<text>"|settings <out.json>|set <file>|start|restart`)
 talks to the running bot through the local MindServer. `say` speaks as the configured
 owner (`only_chat_with[0]`), because the bot obeys only its owner; a message with an
 unquoted `!command` runs that command raw, anything else goes to the model. `settings`
 writes the live settings (they include the profile and endpoint: keep the file under
-`runtime/`); `set` applies a settings file and restarts the agent. That change lives in
+`runtime/`); `set` applies a settings file and restarts the agent. `set`, `start` and
+`restart` all start an agent that is not running. An applied setting lives in
 MindServer memory only: a full operator restart loads the files on disk again.
 
 MindServer currently exposes status and last messages outside game. A full

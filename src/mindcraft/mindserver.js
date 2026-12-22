@@ -37,6 +37,25 @@ export function registerAgent(settings, viewer_port) {
     agent_connections[settings.profile.name] = agentConnection;
 }
 
+// Fork carry (PT-12): restart through the agent's own socket when it is
+// connected; with no process running (or one that a stop is ending), start it;
+// else it is on its way up. Never a SIGINT to a live process: that is a clean
+// stop, which pauses its task.
+function restartAgent(agentName) {
+    const connection = agent_connections[agentName];
+    if (!connection) {
+        console.warn(`Cannot restart agent ${agentName}: not found`);
+        return;
+    }
+    const agentProcess = mindcraft.getAgentProcess(agentName);
+    if (connection.socket?.connected && !agentProcess?.stopping)
+        connection.socket.emit('restart-agent');
+    else if (!agentProcess?.running || agentProcess.stopping)
+        mindcraft.startAgent(agentName);
+    else
+        console.log(`Agent ${agentName} is already starting.`);
+}
+
 export function logoutAgent(agentName) {
     if (agent_connections[agentName]) {
         agent_connections[agentName].in_game = false;
@@ -210,13 +229,13 @@ export function createMindServer(host_public = false, port = 8080) {
             const agent = agent_connections[agentName];
             if (agent) {
                 agent.setSettings(settings);
-                agent.socket.emit('restart-agent');
+                restartAgent(agentName);
             }
         });
 
         socket.on('restart-agent', (agentName) => {
             console.log(`Restarting agent: ${agentName}`);
-            agent_connections[agentName].socket.emit('restart-agent');
+            restartAgent(agentName);
         });
 
         socket.on('stop-agent', (agentName) => {
@@ -224,7 +243,7 @@ export function createMindServer(host_public = false, port = 8080) {
         });
 
         socket.on('start-agent', (agentName) => {
-            mindcraft.startAgent(agentName);
+            restartAgent(agentName);
         });
 
         socket.on('destroy-agent', (agentName) => {

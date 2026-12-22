@@ -21,12 +21,7 @@ export class GPT {
         this.openai = new OpenAIApi(config);
     }
 
-    async sendRequest(turns, systemMessage, stop_seq='***', options={}) {
-        let messages = strictFormat(turns);
-        messages = messages.map(message => {
-            message.content += stop_seq;
-            return message;
-        });
+    async sendRequest(turns, systemMessage, stop_seq=null, options={}) {
         let model = this.model_name || "gpt-5.4-mini";
 
         let res = null;
@@ -38,15 +33,15 @@ export class GPT {
             if (this.url) {
                 let messages = [{'role': 'system', 'content': systemMessage}].concat(turns);
                 messages = strictFormat(messages);
+                // Fork carry (PT-4, PT-5): the turns are formatted once and carry no
+                // `***` marker, so `stop` is sent only when the caller or the
+                // profile's params name one (`***` in code or markdown would be cut).
                 const pack = {
                     model: model,
                     messages,
-                    stop: stop_seq,
+                    ...(stop_seq ? { stop: stop_seq } : {}),
                     ...(this.params || {})
                 };
-                if (model.includes('o1') || model.includes('o3') || model.includes('5')) {
-                    delete pack.stop;
-                }
                 let completion = await this.openai.chat.completions.create(pack, options);
                 // Fork carry (I1-15, DECISIONS 2026-11-14): `length` is a reply cut
                 // at max_tokens, not a context overflow, so it is never re-sent
@@ -55,13 +50,19 @@ export class GPT {
                 if (completion.choices[0].finish_reason == 'length')
                     throw new Error('Reply cut at max_tokens');
                 console.log('Received.');
-                res = completion.choices[0].message.content;
+                const { content, tool_calls } = completion.choices[0].message;
+                res = content;
+                // Fork carry (PT-8): a native tool call with no text goes back as
+                // text, so the command layer can say how to write the command.
+                if (!content && tool_calls?.length)
+                    res = tool_calls.map(call => `<tool_call>${JSON.stringify({ name: call.function?.name, arguments: call.function?.arguments })}</tool_call>`).join('\n');
             } 
             // otherwise, use responses
             else {
+                const marker = stop_seq ?? '***';
                 let messages = strictFormat(turns);
                 messages = messages.map(message => {
-                    message.content += stop_seq;
+                    message.content += marker;
                     return message;
                 });
                 const response = await this.openai.responses.create({
@@ -72,7 +73,7 @@ export class GPT {
                 }, options);
                 console.log('Received.');
                 res = response.output_text;
-                let stop_seq_index = res.indexOf(stop_seq);
+                let stop_seq_index = res.indexOf(marker);
                 res = stop_seq_index !== -1 ? res.slice(0, stop_seq_index) : res;
             }
         }

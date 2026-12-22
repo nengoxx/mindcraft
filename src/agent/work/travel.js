@@ -2,6 +2,7 @@ import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
 import { climbOut, CLIMB } from './climb.js';
 import { SLEEP } from './sleep.js';
+import { distanceTo } from './steps/clear.js';
 
 // The walk keeper (SPEC §7.11, REQ-TRV-1 … 3; design
 // travel/recommended-design.md r4 §1, §2). DECISIONS 2026-11-13 (evening): "A
@@ -31,6 +32,7 @@ export const RESTART_AFTER = Object.freeze(new Set(['mode:self_defense', 'mode:u
 // Constants, not keys (SPEC §14): an unstuck cut this close to a spot where
 // the fallback already ran means it failed; the safety wait looks again this often.
 export const TRAVEL = { stuckRadius: 8, safePollMs: 500 };
+const SEARCH_LABEL = 'action:searchForBlock';
 const UNSAFE = 'not safe';
 
 const dimOf = bot => bot.game?.dimension ?? 'overworld';
@@ -55,6 +57,36 @@ export class Travel {
     // A walk the keeper runs: a walk label, not a resume, the keeper on.
     keeps(label, opts) {
         return WALK_LABELS.has(label) && !opts?.resume && this.limit > 0;
+    }
+
+    // PT-18 (DECISIONS 2026-12-22, "if she's building something far away and I
+    // call her off [...] there's no point to immediately go back"): for a walk
+    // (never a search, which looks for the task's own block) started in the
+    // owner's turn while a task is active, what to do when the whole walk has
+    // ended, restarts included; else null. Not cut, with the same task still
+    // active, and more than work.travel.away_radius from the work and farther
+    // from it than the walk began, the task is paused at once, before the idle
+    // resume could walk her back, and he is told. The work is the clear step's
+    // box, a go_to step's target, or the obtain step's work_pos (else where the
+    // walk began); a give step has none: she is on her way to him.
+    calledAway(label) {
+        const { work, bot } = this;
+        const radius = work.config.travel.away_radius;
+        if (!radius || !WALK_LABELS.has(label) || label === SEARCH_LABEL || work.turnVoice() !== 'owner' || work.record?.status !== 'active') return null;
+        const id = work.record.id;
+        const here = () => ({ ...bot.entity.position, dim: dimOf(bot) });
+        const from = here();
+        return result => {
+            const record = work.record;
+            if (result.interrupted || record?.id !== id || record.status !== 'active') return;
+            const step = record.plan[record.cursor];
+            if (!step || step.skill === 'give') return;
+            const spot = (step.skill === 'go_to' ? step.args.target : step.work_pos) ?? from;
+            const away = p => p.dim !== (spot.dim ?? from.dim) ? Infinity
+                : step.skill === 'clear' ? distanceTo(step.args.box, p) : Math.hypot(p.x - spot.x, p.y - spot.y, p.z - spot.z);
+            const now = away(here());
+            if (now > radius && now > away(from)) work.pauseForOwner('called away');
+        };
     }
 
     // Work.isQuietAction: the held walk's own label, and any mode while a walk

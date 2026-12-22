@@ -35,7 +35,8 @@ export function selectAPI(profile) {
         profile = {model: profile};
     }
     // backwards compatibility with local->ollama
-    if (profile.api?.includes('local') || profile.model?.includes('local')) {
+    // Fork carry (PT-5): never over an api the profile names.
+    if (profile.api === 'local' || (!profile.api && profile.model?.includes('local'))) {
         profile.api = 'ollama';
         if (profile.model) {
             profile.model = profile.model.replace('local', 'ollama');

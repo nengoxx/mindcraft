@@ -4,7 +4,7 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
-import { containsCommand, commandStart, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands } from './commands/index.js';
+import { containsCommand, commandStart, commandExists, commandSlip, parseCommandMessage, executeCommand, truncCommandMessage, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
@@ -22,6 +22,9 @@ import { lockBot } from './work/protect.js';
 
 // I1-14: her line when the task layer could not start (startWork).
 export const WORK_FAILED = 'My task system failed to start, so tasks and digging are off until I restart.';
+// PT-8: this many replies in a row that did not run end the turn, with this line to the owner.
+const MAX_FAILED_REPLIES = 3;
+export const COMMAND_FAILED = "I couldn't get that command right, so I stopped.";
 import { ModelOutage } from './model_outage.js';
 import { chatMode, chatShown, replyCategory } from './work/chat.js';
 
@@ -51,7 +54,7 @@ export class Agent {
         this.history = new History(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
-        this.memory_bank = new MemoryBank();
+        this.memory_bank = new MemoryBank(this.name);
         this.self_prompter = new SelfPrompter(this);
         convoManager.initAgent(this);
         await this.prompter.initExamples();
@@ -343,6 +346,14 @@ export class Agent {
 
         if (!self_prompt && this.self_prompter.isActive()) // message is from user during self-prompting
             max_responses = 1; // force only respond to this message, then let self-prompting take over
+        // Fork carry (PT-8): replies in a row that did not run (a slip, an
+        // unknown command, a parse error); true once they end the turn.
+        let failed_replies = 0;
+        const gaveUp = () => {
+            if (++failed_replies < MAX_FAILED_REPLIES) return false;
+            this.openChat(COMMAND_FAILED, 'alert');
+            return true;
+        };
         for (let i=0; i<max_responses; i++) {
             if (checkInterrupt()) break;
             let history = this.history.getHistory();
@@ -356,6 +367,18 @@ export class Agent {
                 break; // empty response ends loop
             }
 
+            // Fork carry (PT-8): the whole reply stays in history, so the model
+            // sees what it wrote; the owner sees nothing of it.
+            const slip = commandSlip(res);
+            if (slip) {
+                console.warn('Reply not run:', slip);
+                this.history.add(this.name, res);
+                this.history.add('system', slip);
+                this.history.save();
+                if (gaveUp()) break;
+                continue;
+            }
+
             let command_name = containsCommand(res);
 
             if (command_name) { // contains query or command
@@ -365,6 +388,7 @@ export class Agent {
                 if (!commandExists(command_name)) {
                     this.history.add('system', `Command ${command_name} does not exist.`);
                     console.warn('Agent hallucinated command:', command_name)
+                    if (gaveUp()) break;
                     continue;
                 }
 
@@ -398,15 +422,20 @@ export class Agent {
                         this.routeResponse(source, pre_message);
                 }
 
+                const ran = typeof parseCommandMessage(res) !== 'string';
                 let execute_res = await executeCommand(this, res);
 
                 console.log('Agent executed:', command_name, 'and got:', execute_res);
-                used_command = true;
+                if (ran) {
+                    used_command = true;
+                    failed_replies = 0;
+                }
 
                 if (execute_res) // fork carry (I1-5, fix wave 1): a code line's result keeps its flag
                     this.history.add('system', execute_res, { code: this.work?.isCodeResult?.(execute_res) ?? false });
                 else
                     break;
+                if (!ran && gaveUp()) break;
             }
             else { // conversation response
                 this.history.add(this.name, res);
@@ -516,13 +545,14 @@ export class Agent {
             if (jsonMsg.translate && jsonMsg.translate.startsWith('death') && message.startsWith(this.name)) {
                 console.log('Agent died: ', message);
                 let death_pos = this.bot.entity.position;
-                this.memory_bank.rememberPlace('last_death_position', death_pos.x, death_pos.y, death_pos.z);
+                this.memory_bank.rememberPlace('last_death_position', death_pos.x, death_pos.y, death_pos.z, this.bot.game.dimension);
                 let death_pos_text = null;
                 if (death_pos) {
                     death_pos_text = `x: ${death_pos.x.toFixed(2)}, y: ${death_pos.y.toFixed(2)}, z: ${death_pos.z.toFixed(2)}`;
                 }
                 let dimention = this.bot.game.dimension;
-                this.handleMessage('system', `You died at position ${death_pos_text || "unknown"} in the ${dimention} dimension with the final message: '${message}'. Your place of death is saved as 'last_death_position' if you want to return. Previous actions were stopped and you have respawned.`);
+                this.handleMessage('system', `You died at position ${death_pos_text || "unknown"} in the ${dimention} dimension with the final message: '${message}'. Your place of death is saved as 'last_death_position' if you want to return. Previous actions were stopped and you have respawned.`)
+                    .catch(error => console.error('Error handling the death message:', error)); // fork carry (PT-27 A-17): never ends the process
             }
         });
         this.bot.on('idle', () => {

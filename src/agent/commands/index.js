@@ -32,7 +32,15 @@ const argRegex = /-?\d+(?:\.\d+)?|true|false|"[^"]*"/g;
 
 // Use the same match (including its original offset) for detection, parsing and
 // truncation. Quotes/code are mentions; bare commands retain the inline syntax.
+// Fork carry (PT-9): the first match is not always the call. A command that
+// needs arguments, named without a list, is held back while the scan goes on: a
+// later match with a list wins, never one without (it may be a mention too).
+// A malformed call ("(" follows, the list is refused) is held back too, and no
+// other call wins over it: a slip never turns into another command. `!stop`
+// wins over both: neither hides a stop.
 function matchCommand(message) {
+    let held = null;
+    let malformed = false;
     for (let i = 0; i < message.length; i++) {
         const char = message[i];
         if (char === '\\') { i++; continue; }
@@ -43,7 +51,7 @@ function matchCommand(message) {
         if (char === '`' || message.startsWith('~~~', i)) {
             const delimiter = message.slice(i).match(char === '`' ? /^`+/ : /^~+/)[0];
             const end = message.indexOf(delimiter, i + delimiter.length);
-            if (end === -1) return null; // An unfinished code span is still quoted.
+            if (end === -1) return held; // An unfinished code span is still quoted.
             i = end + delimiter.length - 1;
             continue;
         }
@@ -60,7 +68,7 @@ function matchCommand(message) {
                     break;
                 }
             }
-            if (end === message.length) return null;
+            if (end === message.length) return held;
             i = end;
             continue;
         }
@@ -68,11 +76,59 @@ function matchCommand(message) {
             const match = message.slice(i).match(commandRegex);
             if (match?.index === 0) {
                 match.index = i;
-                return match;
+                const command = getCommand('!' + match[1]);
+                const noList = match[2] === undefined;
+                if (command && noList && numParams(command) > 0) {
+                    const bracket = message[i + match[0].length] === '(';
+                    if (!held || (bracket && !malformed)) { held = match; malformed = bracket; }
+                } else if (!held || match[1] === 'stop' || (!malformed && !noList)) return match;
             }
         }
     }
-    return null;
+    return held;
+}
+
+// The call as the model should write it, from the command's parameters.
+function exampleCall(command) {
+    const args = Object.entries(command.params ?? {}).map(([name, { type }]) =>
+        type === 'int' || type === 'float' ? 1 : type === 'boolean' ? 'true' : `"${name}"`);
+    return command.name + (args.length ? `(${args.join(', ')})` : '');
+}
+
+// Text that is wholly one call of an existing command (its name and what stands
+// in its brackets, readable or not), or null.
+function wholeCall(text) {
+    const [, name, args] = text.trim().replace(/"[^"]*"|'[^']*'/g, '""').match(/^!(\w+)(?:\(([^()]*)\))?$/) ?? [];
+    const command = getCommand('!' + name);
+    return command ? { command, args } : null;
+}
+
+// Fork carry (PT-8): a reply that means to run a command but cannot: one line
+// back to the model with the form to use, or null. Mentions stay conversation:
+// in a sentence, and a wrapped command without arguments also as the whole
+// reply (the command docs ask for mentions in backticks).
+export function commandSlip(message) {
+    const match = matchCommand(message);
+    if (match) {
+        const command = getCommand('!' + match[1]);
+        if (!command || !numParams(command) || match[2] !== undefined || message[match.index + match[0].length] !== '(') return null;
+        return `Not run: the arguments of ${command.name} could not be read. Write ${exampleCall(command)} with double quotes, no argument names, no trailing comma and no double quote inside an argument.`;
+    }
+    const text = message.trim();
+    // A fence's first line may name a language.
+    const inside = code => {
+        const call = code && wholeCall(code.replace(/^[\w+-]*[\t ]*\n/, ''));
+        return call?.args ? call.command : null;
+    };
+    const whole = text.match(/^(`+|~{3,})((?:(?!\1)[\s\S])+)\1$/);
+    const last = text.match(/(`{3,}|~{3,})((?:(?!\1)[\s\S])+)\1$/);
+    const command = inside(whole?.[2]) ?? inside(last?.[2]);
+    let example = command && exampleCall(command);
+    if (!example && text.includes('<tool_call>')) {
+        const named = getCommand('!' + text.match(/"name"\s*:\s*"!?(\w+)"/)?.[1]);
+        example = named ? exampleCall(named) : '!commandName("arg1", 1.2)';
+    }
+    return example ? `Not run: write the command as plain text, outside code marks and quotes, for example ${example}.` : null;
 }
 
 export function containsCommand(message) {

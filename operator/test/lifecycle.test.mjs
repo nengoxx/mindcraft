@@ -47,7 +47,10 @@ try{
  const fakeJava=path.join(runtime,'fake-java.sh');fs.writeFileSync(fakeJava,`#!/bin/sh\nexec '${node}' -e 'setInterval(()=>{},1000)'\n`,{mode:0o700});options.java=fakeJava;writeOptions();fs.writeFileSync(path.join(runtime,'proxy/ViaProxy.jar'),'fixture');
  r=await cli('start',async p=>{await waitFor(()=>owned(proxyReceipt),5,'startup proxy receipt');p.kill('SIGINT');});assert.equal(r.code,0,r.out);assert.equal(owned(proxyReceipt),null);assert.equal(fs.existsSync(appReceipt),false);
  console.log('PASS startup SIGINT cleans owned proxy, does not launch Mindcraft, exits0.');
- fs.writeFileSync(fakeJava,`#!/bin/sh\nsleep 0.1\nexec '${node}' -e 'setTimeout(()=>process.exit(0),50)'\n`,{mode:0o700});
+ fs.writeFileSync(fakeJava,`#!/bin/sh\nsleep 0.1\nexec '${node}' -e 'console.log("proxy says hello");setTimeout(()=>process.exit(0),50)'\n`,{mode:0o700});
  r=await cli('start');assert.notEqual(r.code,0);assert.equal(fs.existsSync(proxyReceipt),false,'launcher close must clear its matching exited receipt');assert.equal(fs.existsSync(appReceipt),false);
+ // The log file carries a time on each line; the terminal output does not (PT-13).
+ const proxyLogs=fs.readdirSync(path.join(runtime,'logs'),{recursive:true}).filter(f=>f.endsWith('.log')).map(f=>fs.readFileSync(path.join(runtime,'logs',f),'utf8')).join('');
+ assert.match(proxyLogs,/^\d{4}-\d\d-\d\dT[\d:.]+Z proxy says hello$/m);assert.match(r.out,/^proxy says hello$/m);
  console.log('PASS ordinary launched-component exit clears its own receipt; no real app launched.');
 }finally{for(const p of children){if(identity(p.pid)){try{process.kill(-p.pid,'SIGKILL');}catch{}}}fs.rmSync(runtime,{recursive:true,force:true});}

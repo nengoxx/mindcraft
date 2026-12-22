@@ -120,10 +120,10 @@ const rankOf = (bot, item) => gear.gearRank(bot, item) ?? worth(item);
 const byWorth = (a, b) => gear.compare(a.worth, b.worth);
 
 // The gear spares that may go [{item, slot}] (`gear` "best" only): never a
-// needed name, and a listed name follows its list value.
-function gearSpares(bot, policy, needed) {
+// needed name nor one with a floor (planRemoval), and a listed name follows its list value.
+function gearSpares(bot, policy, needed, floors) {
     if (policy.gear !== 'best') return [];
-    return gear.spares(bot).filter(e => !needed.has(e.item.name) && policy.items[e.item.name] === undefined);
+    return gear.spares(bot).filter(e => !needed.has(e.item.name) && !floors.has(e.item.name) && policy.items[e.item.name] === undefined);
 }
 
 // The merges of one item's partial stacks (DECISIONS 2026-11-14, before S3:
@@ -185,8 +185,11 @@ function planMerges(bot, name, list, all = false) {
 // merge avoids. Each operation carries the item's component signature
 // (`sig`), which the dropper re-checks. `freed` (every slot the plan empties:
 // a merge's source, a whole removal) and `reaches` are the simulation; the
-// caller re-reads the real free slots afterwards.
-export function planRemoval(bot, policy, { needed = new Set(), minFree = 0 } = {}) {
+// caller re-reads the real free slots afterwards. `floors` (Map item → count,
+// the goods of the owner's tasks: Work.keptGoods, PT-1) keeps at least that many
+// of an item whatever the list or the cap says; an item kept as one slot, or a
+// gear name, is not limited by count, so with a floor it counts as needed.
+export function planRemoval(bot, policy, { needed = new Set(), floors = new Map(), minFree = 0 } = {}) {
     const merges = [];
     const ops = [];
     let freed = 0;
@@ -208,8 +211,13 @@ export function planRemoval(bot, policy, { needed = new Set(), minFree = 0 } = {
     };
     const op = (s, count, whole) => ({ slot: s.slot, name: s.item.name, count, have: s.count, whole, sig: gear.signature(s.item) });
     const limited = [];
-    for (const [name, list] of stacks) {
+    const keepFor = name => {
         const keep = enabled && !needed.has(name) ? keepOf(bot, policy, name) : undefined;
+        if (keep === undefined || !floors.has(name)) return keep;
+        return keep === 'slot' || gear.kindOf(name) ? undefined : Math.max(keep, floors.get(name));
+    };
+    for (const [name, list] of stacks) {
+        const keep = keepFor(name);
         if (keep === 0) for (const s of list) ops.push(op(s, s.count, true));
         else if (keep === undefined || keep === Infinity || (keep !== 'slot' && totals.get(name) <= keep)) merge(name, list, false);
         else limited.push({ name, list, keep });
@@ -217,7 +225,7 @@ export function planRemoval(bot, policy, { needed = new Set(), minFree = 0 } = {
     if (enabled) {
         // DECISIONS 2026-11-12 (night), "Gear: the best one, period": her
         // placeholder diamond pickaxe and axe and her diamond sword go as spares.
-        for (const e of gearSpares(bot, policy, needed)) ops.push(op({ ...e, count: e.item.count }, e.item.count, false));
+        for (const e of gearSpares(bot, policy, needed, floors)) ops.push(op({ ...e, count: e.item.count }, e.item.count, false));
         freed += ops.length;
     }
     // A counted item's surplus [{s, count}]: whole stacks smallest first while
@@ -824,7 +832,7 @@ export class Upkeep {
     }
 
     plan() {
-        return planRemoval(this.bot, this.policy, { needed: this.work.neededItems(), minFree: this.config.min_free_slots });
+        return planRemoval(this.bot, this.policy, { needed: this.work.neededItems(), floors: this.work.keptGoods(), minFree: this.config.min_free_slots });
     }
 
     // The bag is low on slots and nothing in it may go (the caller checks
@@ -938,6 +946,7 @@ export class Upkeep {
         const bot = this.bot;
         const policy = this.policy;
         const needed = this.work.neededItems();
+        const floors = this.work.keptGoods();
         const counts = world.getInventoryCounts(bot);
         const tiers = new Map();
         for (const name of Object.keys(policy.items)) {
@@ -950,22 +959,22 @@ export class Upkeep {
         const list = [...tiers].sort(order).map(([tier, names]) => `${tier}: ${names.join(', ')}.`).join(' ');
         const allowance = policy.surplus_slots;
         const slots = `${bot.inventory.emptySlotCount()} free slots; I clean up below ${this.config.min_free_slots}` + (Number.isInteger(allowance)
-            ? `, or when more than ${allowance} slots hold spares, extra stacks or junk (now ${planRemoval(bot, policy, { needed }).freed}).` : '.');
+            ? `, or when more than ${allowance} slots hold spares, extra stacks or junk (now ${planRemoval(bot, policy, { needed, floors }).freed}).` : '.');
         const state = this.held(now) ?? 'on';
         const last = this.last ? `Last pass: dropped ${summary(this.last.removed)}, ${Math.max(0, Math.round((now - this.last.at) / 60000))} min ago.` : 'No pass yet.';
         const cap = policy.cap === 'stack' ? 'one stack at most of anything that stacks, listed or not; anything else not listed I keep' : 'anything not listed I keep';
         const rule = policy.gear === 'best' ? 'of gear only the best of each kind' : 'all my gear, and I use the best';
-        return `Item list (${cap}; ${rule}): ${this.renderGear(needed)}${list} ${slots} Idle cleanup: ${state}. ${last}`;
+        return `Item list (${cap}; ${rule}): ${this.renderGear(needed, floors)}${list} ${slots} Idle cleanup: ${state}. ${last}`;
     }
 
     // The gear part of !itemList: per kind the best and why, then (gear
     // "best") the spares that go; nothing when she has no gear.
-    renderGear(needed) {
+    renderGear(needed, floors) {
         const bot = this.bot;
         const { kinds } = gear.assess(bot);
         const best = [...kinds].map(([kind, { winner }]) => `${kind} ${winner.item.name}${winner.worn ? ' (worn)' : ''}: ${gear.why(bot, kind, winner.item)}`);
         if (!best.length) return '';
-        const spares = gearSpares(bot, this.policy, needed).map(e => e.item.name);
+        const spares = gearSpares(bot, this.policy, needed, floors).map(e => e.item.name);
         const go = this.policy.gear === 'best' ? ` Spares that go: ${spares.length ? spares.join(', ') : 'none'}.` : '';
         return `Best gear: ${best.join('; ')}.${go} `;
     }
